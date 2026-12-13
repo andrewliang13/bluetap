@@ -1,0 +1,11 @@
+.DS_Store
+._*
+.build/
+build/
+DerivedData/
+*.app/
+*.dSYM/
+*.zip
+*.xcuserstate
+xcuserdata/
+BlueTapSimulation.txt
