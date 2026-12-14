@@ -4,7 +4,7 @@ import ApplicationServices
 enum PressResult {
     case pressed(AXUIElement)
     case uncertain(AXUIElement) // Do not retry an action that may already have succeeded.
-    case available     // Dry run only.
+    case available(AXUIElement, String) // Inspection only.
     case blocked(String)
 }
 
@@ -30,15 +30,45 @@ enum WindowPress {
         return AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &value) == .invalidUIElement
     }
 
-    /// Call on the main thread after confirming the same button on consecutive frames.
-    /// A dry run performs identical checks, without prompting, activating, or posting input.
+    static let practiceURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/BlueTap Practice.app")
+
+    static func isPractice(_ pid: pid_t) -> Bool {
+        guard let app = NSRunningApplication(processIdentifier: pid),
+              let url = app.bundleURL, let executable = app.executableURL else { return false }
+        return url.resolvingSymlinksInPath().path == practiceURL.resolvingSymlinksInPath().path &&
+            executable.resolvingSymlinksInPath().path ==
+            practiceURL.appendingPathComponent("Contents/MacOS/Practice").resolvingSymlinksInPath().path
+    }
+
+    enum Intent {
+        case inspect
+        case practice
+        case confirm(AXUIElement, shortcut: Bool)
+    }
+
+    /// A nil label is valid only for inspecting a named blue control.
     static func attempt(windowID: CGWindowID, pid: pid_t, bounds: CGRect, point: CGPoint,
-                        label: String, dryRun: Bool) -> PressResult {
-        guard Thread.isMainThread, pid > 0, pid != getpid(), bounds.contains(point),
-              label == "Send" || label == "Accept request" else {
+                        label: String?, intent: Intent) -> PressResult {
+        guard Thread.isMainThread, pid > 0, pid != getpid(), bounds.contains(point) else {
             return .blocked("Invalid target")
         }
-        guard AXIsProcessTrusted() else { return .blocked("Allow Accessibility for BlueTap") }
+        guard AXIsProcessTrusted() else { return .blocked("Enable Accessibility for BlueTap") }
+        guard let owner = NSRunningApplication(processIdentifier: pid),
+              owner.activationPolicy == .regular, let bundle = owner.bundleIdentifier,
+              !["com.apple.systempreferences", "com.apple.SecurityAgent",
+                "com.apple.UserNotificationCenter", "com.apple.CoreServicesUIAgent",
+                "com.apple.SystemUIServer", "com.apple.controlcenter"].contains(bundle) else {
+            return .blocked("Review system permissions yourself.")
+        }
+        switch intent {
+        case .inspect: break
+        case .practice:
+            guard isPractice(pid), let label, ButtonSelection.canonical(label) == label else {
+                return .blocked("Automatic presses are available in Practice only.")
+            }
+        case .confirm:
+            guard let label, !label.isEmpty else { return .blocked("Review the button again.") }
+        }
         let start = ProcessInfo.processInfo.systemUptime
         func stillVisible() -> Bool {
             guard let live = currentBounds(windowID: windowID, pid: pid),
@@ -60,8 +90,11 @@ enum WindowPress {
         }
         guard let hit = hitTest() else { return .blocked("Unable to verify the control") }
         func inputIsClear() -> Bool {
-            NSEvent.pressedMouseButtons == 0 &&
-            NSEvent.modifierFlags.intersection([.control, .command, .option, .shift]).isEmpty
+            if case .inspect = intent { return true }
+            guard NSEvent.pressedMouseButtons == 0 else { return false }
+            let keys = NSEvent.modifierFlags.intersection([.control, .command, .option, .shift])
+            if case .confirm(_, true) = intent { return keys.subtracting([.control, .command, .option]).isEmpty }
+            return keys.isEmpty
         }
         guard inputIsClear() else { return .blocked("Waiting for you to release the mouse or modifier keys.") }
         func ready() -> Bool {
@@ -80,23 +113,30 @@ enum WindowPress {
             if enabled == false { return .blocked("Button is disabled") }
             if role == kAXButtonRole {
                 guard enabled == true else { return .blocked("Button state is unknown") }
-                func matchesLabel() -> Bool {
-                    if let name = firstText(element, [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute]) {
-                        return name == label.lowercased()
-                    }
-                    guard let text = childText else { return false }
-                    return firstText(text, [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute]) == label.lowercased()
+                func readName() -> String? {
+                    let child = childText.flatMap { firstText($0, [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute]) }
+                    let name = firstText(element, [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute]) ?? child
+                    guard let name, name.count <= 48,
+                          !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+                          child == nil || child?.lowercased() == name.lowercased() else { return nil }
+                    return ButtonSelection.canonical(name) ?? name
                 }
-                guard matchesLabel() else { return .blocked("Button label does not match") }
+                guard let name = readName(), label == nil || label == name else {
+                    return .blocked("Button label does not match")
+                }
+                if case .confirm(let reviewed, _) = intent, !CFEqual(element, reviewed) {
+                    return .blocked("The button changed. Review it again.")
+                }
                 var actions: CFArray?
                 guard AXUIElementCopyActionNames(element, &actions) == .success,
                       (actions as? [String])?.contains(kAXPressAction) == true else {
                     return .blocked("Button does not support pressing")
                 }
                 guard ready(), attribute(element, kAXEnabledAttribute) as? Bool == true,
-                      matchesLabel(), stillVisible(), inputIsClear(),
+                      readName() == name, stillVisible(), inputIsClear(),
                       ProcessInfo.processInfo.systemUptime - start < 0.35 else { return changed }
-                if dryRun { return .available }
+                guard AXIsProcessTrusted() else { return .blocked("Enable Accessibility for BlueTap") }
+                if case .inspect = intent { return .available(element, name) }
                 // A timeout can follow a successful press. Latch the attempt in either case,
                 // and never follow an uncertain outcome with a second mouse action.
                 switch AXUIElementPerformAction(element, kAXPressAction as CFString) {
@@ -107,8 +147,6 @@ enum WindowPress {
             }
             if role == kAXWindowRole { break }
             if role == kAXStaticTextRole {
-                guard firstText(element, [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute])
-                        == label.lowercased() else { return .blocked("Text does not match") }
                 childText = element
             } else if ![kAXGroupRole, kAXScrollAreaRole, kAXSheetRole, "AXWebArea"].contains(role) {
                 // Do not treat an image, link, text input, or other control as a button.
@@ -137,7 +175,7 @@ enum WindowPress {
         for key in keys {
             if let raw = attribute(element, key) as? String {
                 let text = raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-                if !text.isEmpty { return text.lowercased() }
+                if !text.isEmpty { return text }
             }
         }
         return nil

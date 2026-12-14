@@ -8,19 +8,34 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
     @Published private(set) var target: TargetWindow?
     @Published private(set) var active = false
     @Published private(set) var picking = false
-    @Published private(set) var permission = AXIsProcessTrusted()
+    @Published private(set) var permission = false
+    @Published private(set) var showAccessHelp = false
     @Published private(set) var note = "Choose the window you want to watch."
     @Published private(set) var count = 0
     @Published private(set) var last = ""
     @Published private(set) var ready = false
-    @Published var send = true
-    @Published var accept = true
+    @Published var buttons = ButtonSelection()
     @Published var shortcut = false
+    @Published var confirmShortcut = false
+    struct Review {
+        let id = UUID()
+        let hit: ButtonHit
+        let bounds: CGRect
+        let point: CGPoint
+        let element: AXUIElement
+    }
+    @Published private(set) var review: Review?
+    private var skipped: [(hit: ButtonHit, until: TimeInterval)] = []
+    private var inspected: [(rect: CGRect, label: String?, until: TimeInterval)] = []
+    private var previewOrder = ButtonOrder()
+    private(set) var practiceSelected = false
+    @Published var automaticPractice = true
+    var automatic: Bool { practiceSelected && automaticPractice }
     private var feed: WindowFeed?
     private var gate = ClickGate()
     private var lastBounds: CGRect?
     private var ticker: Timer?
-    private var checkPermissionAt: TimeInterval = 0
+    private let access = AccessibilityMonitor()
     private var checkBoundsAt: TimeInterval = 0
     private var checkReplacementAt: TimeInterval = 0
     private var previousControl: AXUIElement?
@@ -31,10 +46,22 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
     var changed: (() -> Void)?
     var show: (() -> Void)?
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
-    var canStart: Bool { permission && target != nil && ready && (send || accept) && !picking }
+    var canStart: Bool { permission && target != nil && ready && buttons.hasAny && !picking }
 
     override init() {
         super.init()
+        permission = access.granted
+        access.onChange = { [weak self] granted in
+            guard let self else { return }
+            self.permission = granted
+            self.showAccessHelp = false
+            if !granted && self.active {
+                self.stop("Stopped because Accessibility was turned off.")
+            } else if granted && self.target == nil && !self.picking {
+                self.update("Choose the window you want to watch.")
+            }
+        }
+        access.start()
         var config = SCContentSharingPickerConfiguration()
         config.allowedPickerModes = [.singleWindow]
         config.allowsChangingSelectedContent = false
@@ -69,6 +96,7 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
     func shutDown() {
         stop()
         ticker?.invalidate()
+        access.stop()
         picker.remove(self)
         picker.isActive = false
         NSWorkspace.shared.notificationCenter.removeObserver(self)
@@ -82,15 +110,23 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
     }
     func practice() {
         guard !active, !picking, target == nil else { return }
-        let url = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/BlueTap Practice.app")
+        let url = WindowPress.practiceURL
         NSWorkspace.shared.openApplication(at: url, configuration: .init()) { [weak self] app, _ in
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.active, self.target == nil else { return }
-                self.update(app == nil ? "Couldn’t open the practice window." : "Choose BlueTap Practice to try both buttons locally.")
+                self.update(app == nil ? "Couldn’t open the practice window." : "Choose BlueTap Practice to try the buttons locally.")
             }
         }
     }
-    func allow() {
+    func checkAccess() {
+        showAccessHelp = !access.refresh()
+    }
+    func revealCopy() {
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+    }
+    func openAccessSettings() {
+        guard !access.refresh() else { return }
+        showAccessHelp = true
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
@@ -98,10 +134,10 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
         }
     }
     func start() {
-        guard canStart, AXIsProcessTrusted() else { return }
+        guard access.refresh(), canStart, !active else { return }
         count = 0
         last = ""
-        gate = ClickGate()
+        gate = ClickGate(order: previewOrder)
         retryTime = 0
         previousControl = nil
         uncertain = false
@@ -118,6 +154,12 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
         let old = feed
         feed = nil
         old?.stop()
+        review = nil
+        skipped = []
+        inspected = []
+        practiceSelected = false
+        automaticPractice = true
+        previewOrder = ButtonOrder()
         target = nil
         gate = ClickGate()
         lastBounds = nil
@@ -158,6 +200,7 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
                 self.stop("Choose just one window in another app.")
                 return
             }
+            self.practiceSelected = WindowPress.isPractice(target.pid)
             self.target = target
             self.count = 0
             self.last = ""
@@ -172,8 +215,7 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
             }
             feed.onInterrupted = { [weak self, weak feed] message in
                 guard let self, let feed, self.feed === feed else { return }
-                self.gate.interrupt()
-                self.retryTime = 0
+                self.interrupt()
                 self.ready = false
                 self.update(message)
             }
@@ -189,12 +231,6 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
 
     private func tick() {
         let time = now
-        if time >= checkPermissionAt {
-            checkPermissionAt = time + 0.60
-            let allowed = AXIsProcessTrusted()
-            if allowed != permission { permission = allowed }
-            if !allowed && active { stop("Stopped because Accessibility was turned off.") }
-        }
         guard let target, let feed else { return }
         // Poll button stability frequently. Query WindowServer less often
         // between actions, and always recheck geometry inside the live press.
@@ -204,7 +240,7 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
         }
         checkBoundsAt = time + 0.1
         guard let bounds = WindowPress.currentBounds(windowID: target.id, pid: target.pid) else {
-            gate.interrupt()
+            interrupt()
             if hiddenSince == nil { hiddenSince = now }
             if now - (hiddenSince ?? now) > 1.4 {
                 stop("Window closed or hidden. Restore it and choose it again.")
@@ -217,65 +253,141 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
         }
         hiddenSince = nil
         if bounds != lastBounds {
-            gate.interrupt()
+            interrupt()
             lastBounds = bounds
         }
         feed.tick()
     }
 
+    private func interrupt() {
+        retryTime = 0
+        review = nil
+        inspected = []
+        skipped = []
+        gate.interrupt()
+    }
+
+    /// For app-specific labels, inspect at most one extra blue region per
+    /// tick. A shape alone never produces a review or a press.
+    private func matches(_ scan: FrameScanner.Scan, target: TargetWindow, bounds: CGRect) -> [ButtonHit] {
+        var hits = scan.hits.filter { buttons.includes($0.label) }
+        guard buttons.other, !practiceSelected, permission else { return hits }
+        let extra = scan.candidates.filter { rect in !scan.hits.contains { $0.rect == rect } }
+        let time = now
+        inspected.removeAll { !extra.contains($0.rect) }
+        if let rect = extra.first(where: { rect in !inspected.contains { $0.rect == rect && $0.until > time } }),
+           let point = Mapping.center(of: rect, pixels: scan.size, bounds: bounds) {
+            let result = WindowPress.attempt(windowID: target.id, pid: target.pid, bounds: bounds,
+                                              point: point, label: nil, intent: .inspect)
+            var label: String?
+            if case .available(_, let name) = result { label = name }
+            inspected.removeAll { $0.rect == rect }
+            inspected.append((rect, label, now + (label == nil ? 0.7 : 0.25)))
+        }
+        for item in inspected {
+            if let name = item.label, buttons.includes(name) {
+                hits.append(ButtonHit(label: name, rect: item.rect))
+            }
+        }
+        return hits
+    }
+
     private func evaluate(_ scan: FrameScanner.Scan) {
         guard let target, let bounds = lastBounds, hiddenSince == nil else { return }
         if !ready { ready = true }
-        let hits = scan.hits.filter { ($0.label == "Send" && send) || ($0.label == "Accept request" && accept) }
+        let hits = matches(scan, target: target, bounds: bounds)
         if !active {
-            if hits.isEmpty { update("Preview only. Waiting for a match.") }
-            else if hits.count > 1 { update("Multiple matches. Show one button at a time.") }
-            else { update("Found “" + hits[0].label + "”. Preview only.") }
+            if let first = previewOrder.update(hits).first {
+                update("Preview · “\(first.label)”" + (hits.count > 1 ? " first of \(hits.count) matches." : ""))
+            } else { update("Preview only. Waiting for a match.") }
             return
         }
         let time = now
-        let decision = gate.observe(hits, candidates: scan.candidates, at: time)
-        if decision != .ready { retryTime = 0 }
+        skipped.removeAll { skip in
+            !hits.contains(where: { skip.hit.matches($0) }) ||
+                (skip.until <= time && review == nil)
+        }
+        let decision = gate.observe(hits, candidates: scan.candidates, skipping: skipped.map(\.hit), at: time)
+        if decision != .ready {
+            review = nil
+            retryTime = 0
+        }
         switch decision {
         case .none: update("Watching for a matching button.")
-        case .ambiguous: update("Multiple matches. Show one button at a time.")
-        case .settling: update("Checking “" + hits[0].label + "”…")
+        case .settling:
+            if let hit = gate.candidate { update("Checking “\(hit.label)”…") }
         case .held:
             if let previousControl, time >= checkReplacementAt {
                 checkReplacementAt = time + 0.12
                 if WindowPress.isDestroyed(previousControl) {
                     self.previousControl = nil
                     gate.previousControlDestroyed()
-                    update("Checking for a new button…")
                     return
                 }
             }
-            update(uncertain ? "Press unconfirmed. Waiting for a new button." : "Already pressed. Waiting for the next button.")
+            if skipped.isEmpty {
+                update(uncertain ? "Press unconfirmed. Waiting for a new button." : "Waiting for the next button.")
+            }
         case .ready:
-            guard time >= retryTime, let hit = hits.first,
+            guard let hit = gate.candidate,
                   let point = Mapping.center(of: hit.rect, pixels: scan.size, bounds: bounds) else { return }
+            if let review, !review.hit.matches(hit) { self.review = nil }
+            guard time >= retryTime, access.refresh() else { return }
             let result = WindowPress.attempt(windowID: target.id, pid: target.pid, bounds: bounds,
-                                             point: point, label: hit.label, dryRun: false)
-            switch result {
-            case .blocked(let why):
-                retryTime = now + 0.12
-                update(why)
-            case .available: break
-            case .pressed(let element), .uncertain(let element):
-                let finished = now
-                gate.didPress(hit, at: finished)
-                previousControl = element
-                checkReplacementAt = finished + 0.080
-                if case .pressed = result {
-                    uncertain = false
-                    count += 1
-                    last = hit.label
-                    update("Pressed “" + hit.label + "”.")
-                    changed?()
-                } else {
-                    uncertain = true
-                    update("Press unconfirmed. Waiting for a new button.")
+                                             point: point, label: hit.label, intent: automatic ? .practice : .inspect)
+            if case .available(let element, _) = result {
+                retryTime = now + 0.15
+                if review.map({ !CFEqual($0.element, element) }) ?? true {
+                    review = Review(hit: hit, bounds: bounds, point: point, element: element)
                 }
+                let x = Int(100 * hit.rect.midX / scan.size.width)
+                let y = Int(100 * hit.rect.midY / scan.size.height)
+                update("Review “\(hit.label)” in \(target.appName) · \(x)% across, \(y)% down.")
+            } else {
+                finish(result, hit: hit)
+            }
+        }
+    }
+
+    /// Confirm exactly the element displayed for this gesture. Never queue
+    /// a keystroke for a future frame, window or replacement control.
+    func confirm(_ id: UUID, shortcut: Bool = false) {
+        guard let item = review, item.id == id, active, !automatic,
+              let target, hiddenSince == nil, item.bounds == lastBounds,
+              feed?.hasCurrentScan == true, gate.candidate?.matches(item.hit) == true,
+              buttons.includes(item.hit.label), access.refresh() else { return }
+        if shortcut {
+            let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            guard front == target.pid || front == getpid() else { return }
+        }
+        review = nil
+        let result = WindowPress.attempt(windowID: target.id, pid: target.pid, bounds: item.bounds,
+                                         point: item.point, label: item.hit.label,
+                                         intent: .confirm(item.element, shortcut: shortcut))
+        finish(result, hit: item.hit)
+    }
+
+    private func finish(_ result: PressResult, hit: ButtonHit) {
+        review = nil
+        switch result {
+        case .blocked(let why):
+            skipped.append((hit, now + 0.4))
+            update(why)
+        case .available: break
+        case .pressed(let element), .uncertain(let element):
+            let finished = now
+            gate.didPress(hit, at: finished)
+            previousControl = element
+            checkReplacementAt = finished + 0.080
+            if case .pressed = result {
+                uncertain = false
+                count += 1
+                last = hit.label
+                update("Pressed “\(hit.label)”.")
+                changed?()
+            } else {
+                uncertain = true
+                update("Press unconfirmed. Waiting for a new button.")
             }
         }
     }

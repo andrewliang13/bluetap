@@ -29,7 +29,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 PLIST
 swiftc -D PRACTICE_SIMULATION -O -whole-module-optimization -parse-as-library -swift-version 5 \
     -target arm64-apple-macos15.2 -module-cache-path "${SWIFT_MODULE_CACHE_PATH:-$scratch/modules}" \
-    Sources/ButtonVision.swift Sources/ClickGate.swift Sources/WindowPress.swift \
+    Sources/ButtonSelection.swift Sources/ButtonVision.swift Sources/ClickGate.swift Sources/WindowPress.swift \
     Sources/FrameScanner.swift Tests/VisionChecks.swift Tests/PracticeSimulation.swift -o "$app/Contents/MacOS/BlueTapSimulation"
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - --timestamp=none "$app"

@@ -152,7 +152,7 @@ enum ButtonVision {
         }
         let tw = right - left + 1, th = bottom - top + 1
         guard ink >= max(12, w*h/200), ink < w*h/3,
-              th >= 6, th*6 >= h, th*4 <= 3*h, tw >= 2*th, tw <= 11*th,
+              th >= 6, th*6 >= h, th*4 <= 3*h, tw*10 >= 14*th, tw <= 11*th,
               abs(left + right - w) <= w/4, abs(top + bottom - h) <= h/3 else { return nil }
         // Only identical inputs to the recognizer qualify. Width and byte
         // count also fix the height. A same-sized replacement still gets read.
@@ -212,11 +212,9 @@ enum ButtonVision {
         let title = best.string.lowercased().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         // Also validate total ink width so that a partial recognition of "Don't send" cannot pass.
         let aspect = Double(tw)/Double(th)
-        switch title {
-        case "send" where (2.0...4.2).contains(aspect): return "Send"
-        case "accept request" where (4.5...10.8).contains(aspect): return "Accept request"
-        default: return nil
-        }
+        guard let label = ButtonSelection.canonical(title) else { return nil }
+        let range = label == "Accept request" ? 4.5...10.8 : 1.4...5.8
+        return range.contains(aspect) ? label : nil
     }
 
     // Compare the complete label rendered in the macOS system font. No
@@ -231,19 +229,22 @@ enum ButtonVision {
 
         // Most common size first. Initialize the full font set only if needed.
         private static let standard = render(weights: [.regular], sizes: [13.5])
+            + render(weights: [.regular], sizes: [13.5], backgroundRed: 0)
         private static let variants = render(weights: [.regular, .medium, .semibold],
                                              sizes: [12, 13, 13.5, 14, 15, 16], skipStandard: true)
 
         private static func render(weights: [NSFont.Weight], sizes: [CGFloat],
-                                   skipStandard: Bool = false) -> [Pattern] {
+                                   skipStandard: Bool = false, backgroundRed: CGFloat = 8/255) -> [Pattern] {
             var result: [Pattern] = []
             guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
                   let canvas = CGContext(data: nil, width: 360, height: 64, bitsPerComponent: 8, bytesPerRow: 360*4,
                                          space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
                   let storage = canvas.data else { return [] }
             let raster = storage.assumingMemoryBound(to: UInt8.self)
-            for title in ["Send", "send", "SEND", "Accept request", "Accept Request", "accept request", "ACCEPT REQUEST"] {
-                let key = title.lowercased() == "send" ? "Send" : "Accept request"
+            for title in ["Send", "send", "SEND", "Allow", "allow", "ALLOW",
+                          "Yes", "yes", "YES", "Approve", "approve", "APPROVE",
+                          "Accept request", "Accept Request", "accept request", "ACCEPT REQUEST"] {
+                guard let key = ButtonSelection.canonical(title) else { continue }
                 for weight in weights {
                     for size in sizes {
                         if skipStandard && weight == .regular && size == 13.5 { continue }
@@ -253,7 +254,7 @@ enum ButtonVision {
                         ])
                         for scale: CGFloat in [1, 1.5, 2] {
                             for offset: CGFloat in [0, 0.25, 0.5, 0.75] {
-                                canvas.setFillColor(red: 8/255, green: 100/255, blue: 199/255, alpha: 1)
+                                canvas.setFillColor(red: backgroundRed, green: 100/255, blue: 199/255, alpha: 1)
                                 canvas.fill(CGRect(x: 0, y: 0, width: 360, height: 64))
                                 canvas.saveGState()
                                 canvas.scaleBy(x: scale, y: scale)
@@ -286,10 +287,10 @@ enum ButtonVision {
 
         static func match(_ raster: [UInt8], stride: Int, x: Int, y: Int,
                           w: Int, h: Int) -> (title: String, score: Int) {
-            let title = w < 4*h ? "Send" : "Accept request"
-            func score(_ references: [Pattern]) -> Int {
-                var best = Int.max
-                for pattern in references where pattern.title == title && pattern.height == h && pattern.width == w {
+            // Identify the title by the full raster, including short labels.
+            var best = (title: "", score: Int.max)
+            func compare(_ references: [Pattern]) {
+                for pattern in references where pattern.height == h && pattern.width == w {
                     var worst = 0, mean = 0
                     for col in 0..<w {
                         var delta = 0
@@ -300,12 +301,13 @@ enum ButtonVision {
                         worst = max(worst, delta)
                     }
                     // A bad single column can be a changed letter even when the mean is small.
-                    best = min(best, (worst + mean * 3/w) / h)
+                    let score = (worst + mean * 3/w) / h
+                    if score < best.score { best = (pattern.title, score) }
                 }
-                return best
             }
-            let first = score(standard)
-            return (title, first <= 10 ? first : min(first, score(variants)))
+            compare(standard)
+            if best.score > 10 { compare(variants) }
+            return best
         }
     }
 }

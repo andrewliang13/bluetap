@@ -12,11 +12,30 @@ struct GateChecks {
         precondition(point == CGPoint(x: -725, y: 662.5))
         precondition(Mapping.center(of: send.rect, pixels: CGSize(width: 1136, height: 1024),
                                     bounds: CGRect(x: 50, y: 50, width: 568, height: 512)) == nil)
+        let allow = ButtonHit(label: "Allow", rect: send.rect)
+        var selection = ButtonSelection()
+        precondition(selection.includes("Allow") && selection.includes("Send"))
+        selection = ButtonSelection(send: false, accept: false, allow: true, yes: false, approve: false)
+        precondition(selection.hasAny && selection.includes("Allow") && !selection.includes("Send"))
+        precondition(!selection.includes("Accept request") && !selection.includes("Allow once"))
+        precondition(ButtonSelection.canonical("ALLOW") == "Allow" && ButtonSelection.canonical("Don’t allow") == nil)
+        precondition(!selection.includes("Yes") && !selection.includes("Approve"))
+        selection.other = true
+        precondition(!selection.includes("YES") && selection.includes("Next") && !selection.includes(""))
+        precondition(ButtonSelection.canonical("APPROVE") == "Approve" && ButtonSelection.canonical("Yes") == "Yes")
+        multiple()
+        simultaneousLabels()
         var gate = ClickGate()
+        precondition(gate.observe([send, allow], at: 0) == .settling)
+        precondition(gate.observe([allow], at: 0.1) == .settling)
+        precondition(gate.observe([allow], at: 0.18) == .ready)
+        gate.didPress(allow, at: 0.18)
+        precondition(gate.observe([allow], at: 0.4) == .held)
         precondition(gate.observe([send], at: 1) == .settling)
         precondition(gate.observe([send], at: 1.064) == .settling)
         precondition(gate.observe([moved], at: 1.07) == .settling)
-        precondition(gate.observe([send, accept], at: 2) == .ambiguous)
+        precondition(gate.observe([send, accept], at: 2) == .settling)
+        gate.interrupt()
         precondition(gate.observe([send], at: 2.1) == .settling)
         gate.interrupt()
         precondition(gate.observe([send], at: 3) == .settling)
@@ -52,8 +71,63 @@ struct GateChecks {
         gate.previousControlDestroyed()
         precondition(gate.observe([send], at: 28.51) == .settling)
         precondition(gate.observe([send], at: 28.60) == .ready)
-        print("Passed position, movement, duplicate, ambiguity, interruption, OCR, spacing and replacement checks.")
+        print("Passed position, movement, duplicate, ordering, interruption, OCR, spacing and replacement checks.")
         stress()
+    }
+
+    static func multiple() {
+        let side = ButtonHit(label: "Accept request", rect: CGRect(x: 1093, y: 727, width: 134, height: 33))
+        let chat = ButtonHit(label: side.label, rect: CGRect(x: 353, y: 1179, width: 135, height: 32))
+        let yes = ButtonHit(label: "Yes", rect: CGRect(x: 100, y: 100, width: 60, height: 30))
+        var gate = ClickGate()
+        precondition(gate.observe([chat, side], at: 0) == .settling)
+        precondition(gate.observe([yes, side, chat], at: 0.08) == .ready)
+        precondition(gate.candidate?.rect == side.rect)
+        gate.didPress(side, at: 0.08)
+        gate.previousControlDestroyed()
+        precondition(gate.observe([chat], at: 0.15) == .held)
+        precondition(gate.observe([chat, yes], at: 0.21) == .settling)
+        precondition(gate.observe([yes, chat], at: 0.30) == .ready)
+        precondition(gate.candidate?.label == "Yes")
+        gate.didPress(yes, at: 0.30)
+        precondition(gate.observe([yes, chat], at: 0.51) == .held)
+        precondition(gate.observe([chat], at: 0.75) == .held)
+        precondition(gate.observe([], at: 0.80) == .none)
+        precondition(gate.observe([], at: 0.91) == .none)
+        precondition(gate.observe([chat], at: 0.95) == .settling)
+        precondition(gate.observe([side, chat], at: 1.05) == .ready)
+        precondition(gate.candidate?.rect == chat.rect)
+        precondition(gate.observe([side, chat], skipping: [chat], at: 1.1) == .settling)
+        precondition(gate.candidate?.rect == side.rect)
+        var order = ButtonOrder()
+        let left = ButtonHit(label: "Approve", rect: side.rect.offsetBy(dx: -200, dy: 0))
+        precondition(order.update([side, left]).first?.label == "Approve")
+        // Preserve arrival order when switching from preview to watching.
+        var fromPreview = ClickGate(order: order)
+        precondition(fromPreview.observe([yes, side, left], at: 0) == .settling)
+        precondition(fromPreview.candidate?.label == "Approve")
+    }
+
+    // All five controls stay in place while new observations arrive in
+    // varying order. Only the next distinct label may qualify.
+    static func simultaneousLabels() {
+        let labels = ["Send", "Accept request", "Allow", "Yes", "Approve"]
+        let batch = labels.enumerated().map { index, label in
+            ButtonHit(label: label, rect: CGRect(x: 24, y: 36 + index * 50, width: 140, height: 32))
+        }
+        var gate = ClickGate()
+        var received = [String]()
+        for i in 0..<100 {
+            let time = Double(i) * 0.02
+            let hits = i.isMultiple(of: 2) ? Array(batch.reversed()) : batch
+            if gate.observe(hits, candidates: hits.map(\.rect), at: time) == .ready {
+                let candidate = gate.candidate!
+                received.append(candidate.label)
+                gate.didPress(candidate, at: time)
+            }
+        }
+        precondition(received == labels)
+        print("Five simultaneous labels each became ready once in visual order.")
     }
 
     // Deterministic virtual clock. Vary render/timer phase, jitter, spacing,
@@ -99,7 +173,6 @@ struct GateChecks {
                 tick()
             }
             precondition(presses == 1)
-            precondition(gate.observe([send, accept], at: clock) == .ambiguous)
             tick()
             precondition(gate.observe([button], at: clock) == .held)
             tick()

@@ -16,6 +16,7 @@ final class FrameScanner {
     private var pending: CVPixelBuffer?
     private var scanning = false
     private var lastResult: Scan?
+    var hasCurrentScan: Bool { lastResult != nil }
     private var misses = 0
     var onResult: ((Scan) -> Void)?
     var onFailure: ((_ consecutiveFailures: Int) -> Void)?

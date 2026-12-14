@@ -1,35 +1,44 @@
-# BlueTap 1.1
+# BlueTap 1.3
 
-BlueTap watches a single window on an Apple silicon Mac running macOS 15.2 or later. It looks for a blue button with white **Send** or **Accept request** text and uses the button's macOS Accessibility action. It never moves the pointer or posts mouse events.
+BlueTap finds blue buttons in a single macOS window and uses Accessibility to press them without moving the cursor. It runs on Apple silicon with macOS 15.2 or later.
 
-## Try it locally
+**In other apps, each action needs your confirmation.** Read the request in the selected window before pressing. A short label like “Allow” cannot tell you what the app will do. Unattended playback is limited to the bundled Practice helper.
 
-1. Open BlueTap and allow it under System Settings → Privacy & Security → Accessibility. If the switch is on and BlueTap still asks for access after restarting, remove just the stale BlueTap entry with the minus button and add the current app with the plus button. Different ad-hoc builds can have the same name and different signatures.
-2. Select **Open practice window**, then **Choose window** and choose **BlueTap Practice**. Keep its buttons visible. Preview shows the recognized label without pressing it.
-3. Enable both labels and select **Start auto-clicking**. The local helper changes from Send to Accept request after a 1.5 second pause. Look for **Practice complete**. The gray buttons should be untouched.
-4. Stop with the **Stop** button, the menu bar icon, or Control–Option–Command–S if the shortcut appears. Stop closes the selected stream.
+## Start watching
 
-An active session can send messages or approve requests without reading the surrounding content. Choose only a window where every enabled action is intended. Practice keeps all effects local.
+1. Open BlueTap. If it shows **Accessibility required**, select **Open Settings** and enable the running copy under Privacy & Security → Accessibility. The status refreshes while BlueTap is open.
+2. Select **Choose window** and pick one window. Keep its buttons visible. In Preview, choose any of **Send**, **Accept request**, **Allow**, **Yes** and **Approve**. **Other blue** also looks for named buttons exposed by the app through Accessibility.
+3. Select **Start watching**. BlueTap shows the next matching label and its position as percentages from the top left of the window. Verify the request in the app. Use the **Press** button or Control–Option–Command–Return if the shortcut appears. The shortcut works with the target app or BlueTap in front.
+4. Use **Stop**, the menu bar, or Control–Option–Command–S when available to end the stream. The watcher also stops if you revoke Accessibility, lock the Mac, or resize the window.
 
-## How a new button qualifies
+This uses the same macOS window picker for native apps and browser windows. There are no app-specific integrations. Compatibility depends on a visible blue control with a supported Accessibility button action. Separate popups, links, inaccessible controls and non-blue buttons can be missed. BlueTap only examines the selected window. It does not record audio, save screenshots or send the window to a server.
 
-The stream requests up to 24 frames per second. Image changes trigger recognition immediately. The worker holds at most one pending replacement frame. A familiar label can be matched directly against system-font glyphs. Other labels use Apple's on-device Vision text recognition.
+## Try the five-step local test
 
-One matching button must remain stable for at least 65 ms and the previous dispatch must be at least 125 ms ago. A different label can qualify immediately after these checks. The same label needs a confirmed clear interval of at least 90 ms or evidence that the previous Accessibility control was destroyed. A moved button or unreadable text on a still-present blue button does not reset the lock. An identical replacement with the same live control and no visible gap cannot be distinguished and is skipped.
+Select **Open practice window**, then **Choose window** and pick **BlueTap Practice** from this build. Leave all five labels enabled and select **Start practice**. The helper shows **Send**, waits 1.5 seconds, shows two copies of **Accept request**, then shows **Allow**, **Yes** and **Approve** in sequence. Expect **Practice complete** and exactly five presses. The helper only changes its own UI. Select **Try again** to repeat the sequence or **Stop** to end the session.
 
-The app rechecks the live window, owner, visibility, control, label and enabled state before a press. If two enabled targets match, it waits. Minimized windows, separate popup windows and controls without a supported Accessibility button action are outside the selected target. A reported press means the app accepted an Accessibility action. A timeout is treated as unconfirmed and is not blindly retried.
+To test individual confirmations, turn off **Run all practice steps automatically** before starting. If the automatic option is missing, close old copies of Practice and open the helper from this build.
 
-## Reproduce the tests
+## Detection and duplicate handling
 
-Run from the source directory with the Swift toolchain installed.
+The app requests up to 24 frames per second. A worker matches system-font templates and uses on-device Vision for other button text. A newer frame supersedes older work. The first match stays ahead of later arrivals. Simultaneous matches are ordered top to bottom, then left to right. If the first button is covered or disabled, the next eligible match can be checked.
+
+A candidate must remain stable for 65 ms, with at least 125 ms between actions. After a press, other visible copies with the same label are held together. This avoids a double press when one request appears in a sidebar and a conversation. It can also skip distinct requests that share a label. A gap of at least 90 ms with the button gone, a verified change of action, or the destruction of a single previous control can allow the label to qualify again.
+
+Before acting, BlueTap checks the window, owner, position, visibility, enabled state, action support and name. A review is tied to the selected control. An uncertain response is held to avoid immediate retries. A press count reflects the Accessibility response, not whether an external service completed the requested operation.
+
+## Accessibility and builds
+
+The app checks permission every 250 ms, when activated, and before acting. Use **Recheck Accessibility** for help locating the running copy in Finder. Ad-hoc releases have version-specific names and identifiers. If a previous grant appears enabled but this copy still lacks access, remove the stale BlueTap entry and add the current app. Rebuilding can also change the signature.
+
+Build with the Swift toolchain in an empty output directory. The default build is ad-hoc signed and has no notarization. Set the environment variable `BLUETAP_SIGN_IDENTITY` to use a local signing identity.
 
 ```sh
+./build.sh
 Tests/run.sh
 output=$(mktemp -d /tmp/BlueTapLocal.XXXXXX)
 Tests/build-simulation.sh "$output"
 open "$output/BlueTapSimulation.app"
 ```
 
-The GUI test measures local AppKit callbacks and samples the pointer immediately before and after each action. The report appears in BlueTapSimulation.txt alongside the simulation app. It does not require Accessibility. Run the separate Practice test above for the full cross-app path.
-
-Run `./build.sh` to create a fresh ad-hoc signed app and zip in the build directory. Use an empty output directory for a new build.
+The test suite simulates permission changes and 10,000 button appearances. It checks simultaneous matches, delayed and replaced controls, image recognition in light and dark modes, and stale frames. The GUI simulation measures local button callbacks and samples the cursor immediately before and after each action. The report appears in BlueTapSimulation.txt beside the simulation app. Run the separate Practice test above for the cross-process path.

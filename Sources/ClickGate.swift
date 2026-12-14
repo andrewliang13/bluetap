@@ -1,61 +1,97 @@
 import Foundation
 import CoreGraphics
 
-/// Allow a new control quickly, but never repeat a press just because the
-/// previous control has moved, the label was unreadable, or a timer elapsed.
+extension ButtonHit {
+    func matches(_ other: ButtonHit) -> Bool {
+        label == other.label &&
+        abs(rect.midX - other.rect.midX) <= 3 && abs(rect.midY - other.rect.midY) <= 3 &&
+        abs(rect.width - other.rect.width) <= 5 && abs(rect.height - other.rect.height) <= 5
+    }
+}
+
+/// Keep earlier arrivals ahead of later ones, even if a new button appears
+/// higher on screen. Simultaneous arrivals use visual reading order.
+struct ButtonOrder {
+    private var order: [ButtonHit] = []
+
+    mutating func update(_ hits: [ButtonHit]) -> [ButtonHit] {
+        var new = hits
+        let continuing = order.compactMap { old -> ButtonHit? in
+            guard let i = new.firstIndex(where: { old.matches($0) }) else { return nil }
+            return new.remove(at: i)
+        }
+        order = continuing + new.sorted {
+            if $0.rect.minY != $1.rect.minY { return $0.rect.minY < $1.rect.minY }
+            return $0.rect.minX < $1.rect.minX
+        }
+        return order
+    }
+}
+
 struct ClickGate {
-    enum Decision: Equatable { case none, ambiguous, settling, held, ready }
+    enum Decision: Equatable { case none, settling, held, ready }
     static let settle: TimeInterval = 0.065
     static let minimumGap: TimeInterval = 0.125
     static let clearInterval: TimeInterval = 0.090
-    private var candidate: ButtonHit?
+
+    private struct Hold {
+        var positions: [CGRect]
+        var mirrored: Bool
+        var emptySince: TimeInterval?
+    }
+    private var holds: [String: Hold] = [:]
+    private var lastLabel: String?
+    private var order: ButtonOrder
+    init(order: ButtonOrder = ButtonOrder()) { self.order = order }
+    private var visible: [ButtonHit] = []
+    private(set) var candidate: ButtonHit?
     private var stableSince: TimeInterval = 0
-    private var lastHit: ButtonHit?
     private var lastPress: TimeInterval = -.infinity
-    private var emptySince: TimeInterval?
 
     mutating func interrupt() {
         candidate = nil
-        emptySince = nil
+        for key in holds.keys { holds[key]?.emptySince = nil }
     }
 
-    /// A destroyed accessibility object can be replaced in place without
-    /// even a single blank frame. Still require a new stability check.
+    /// If two views mirrored the same action, losing one object doesn't
+    /// authorize pressing the remaining copy.
     mutating func previousControlDestroyed() {
-        lastHit = nil
-        interrupt()
+        guard let lastLabel, holds[lastLabel]?.mirrored == false else { return }
+        holds[lastLabel] = nil
+        self.lastLabel = nil
+        candidate = nil
     }
 
-    mutating func observe(_ hits: [ButtonHit], candidates: [CGRect] = [], at now: TimeInterval) -> Decision {
-        if hits.isEmpty {
-            candidate = nil
-            guard let previous = lastHit else { return .none }
-            // A blue shape still at the previous location could be the same
-            // control with unreadable text, even if OCR keeps missing it.
-            if candidates.contains(where: { $0.intersects(previous.rect) }) {
-                emptySince = nil
-                return .none
+    mutating func observe(_ hits: [ButtonHit], candidates: [CGRect] = [],
+                          skipping: [ButtonHit] = [], at now: TimeInterval) -> Decision {
+        visible = order.update(hits)
+        for (label, var hold) in holds {
+            let copies = hits.filter { $0.label == label }.map(\.rect)
+            if !copies.isEmpty {
+                hold.positions = copies
+                hold.mirrored = hold.mirrored || copies.count > 1
+                hold.emptySince = nil
+            } else if candidates.contains(where: { rect in
+                hold.positions.contains(where: { $0.intersects(rect) }) &&
+                    !hits.contains(where: { $0.rect == rect })
+            }) {
+                // An unreadable blue region is not proof of removal.
+                hold.emptySince = nil
+            } else if let first = hold.emptySince, now - first >= Self.clearInterval {
+                holds[label] = nil
+                continue
+            } else if hold.emptySince == nil {
+                hold.emptySince = now
             }
-            if let first = emptySince {
-                if now - first >= Self.clearInterval { previousControlDestroyed() }
-            } else { emptySince = now }
-            return .none
+            holds[label] = hold
         }
-        emptySince = nil
-        guard hits.count == 1, let hit = hits.first else {
+        guard let hit = visible.first(where: { item in
+            holds[item.label] == nil && !skipping.contains(where: { $0.matches(item) })
+        }) else {
             candidate = nil
-            return .ambiguous
+            return hits.isEmpty ? .none : .held
         }
-        if lastHit?.label == hit.label {
-            lastHit = hit
-            candidate = nil
-            return .held
-        }
-        guard let saved = candidate, saved.label == hit.label,
-              abs(saved.rect.midX - hit.rect.midX) <= 3,
-              abs(saved.rect.midY - hit.rect.midY) <= 3,
-              abs(saved.rect.width - hit.rect.width) <= 5,
-              abs(saved.rect.height - hit.rect.height) <= 5 else {
+        guard let saved = candidate, saved.matches(hit) else {
             candidate = hit
             stableSince = now
             return .settling
@@ -64,9 +100,14 @@ struct ClickGate {
     }
 
     mutating func didPress(_ hit: ButtonHit, at now: TimeInterval) {
-        lastHit = hit
+        // A different, verified action can replace a single missing button.
+        // Retain all simultaneous or mirrored matches.
+        holds = holds.filter { $0.value.mirrored || $0.value.emptySince == nil }
+        let copies = visible.filter { $0.label == hit.label }.map(\.rect)
+        holds[hit.label] = Hold(positions: copies, mirrored: copies.count > 1)
+        lastLabel = hit.label
         lastPress = now
-        interrupt()
+        candidate = nil
     }
 }
 

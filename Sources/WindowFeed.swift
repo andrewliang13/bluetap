@@ -30,6 +30,7 @@ final class WindowFeed: NSObject, SCStreamDelegate, SCStreamOutput {
     private var stream: SCStream?
     private let scanner = FrameScanner()
     private var started = false
+    var hasCurrentScan: Bool { started && hasFrame && scanner.hasCurrentScan }
     private var hasFrame = false
     var onResult: ((FrameScanner.Scan) -> Void)?
     var onInterrupted: ((String) -> Void)?

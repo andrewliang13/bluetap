@@ -33,7 +33,8 @@ private final class PracticeSimulation: NSObject, NSApplicationDelegate {
             self.held = held
         }
 
-        var expectsPress: Bool { expected.count == 1 && !held }
+        var chosen: String? { held ? nil : expected.first }
+        var expectsPress: Bool { chosen != nil }
     }
 
     private let trials: [Trial] = [
@@ -46,9 +47,17 @@ private final class PracticeSimulation: NSObject, NSApplicationDelegate {
         Trial("Swap 4", ["Send"], ["Send"]),
         Trial("Clear", [], [], 0.16),
         Trial("Same label", ["Send"], ["Send"]),
-        Trial("Ambiguous", ["Send", "Accept request"], ["Send", "Accept request"], 0.20),
-        Trial("With decoy", ["Accept request", "Don’t send"], ["Accept request"]),
-        Trial("Decoys", ["Resend", "Send later", "Don’t send"], [], 0.20)
+        Trial("Mirrored", ["Accept request", "Accept request"], ["Accept request", "Accept request"], 0.20),
+        Trial("Mirror left", ["Don’t send", "Accept request"], ["Accept request"], 0.2, held: true),
+        Trial("Decoys", ["Resend", "Send later", "Don’t send"], [], 0.20),
+        Trial("Allow", ["Allow"], ["Allow"], 0.24),
+        Trial("Same place", ["Send"], ["Send"]),
+        Trial("Allow again", ["Allow"], ["Allow"]),
+        Trial("Allow decoys", ["Don’t Allow", "Allow once", "Disallow"], [], 0.16),
+        Trial("Multiple", ["Send", "Allow"], ["Send", "Allow"]),
+        Trial("Yes", ["Yes"], ["Yes"], 0.17),
+        Trial("Approve", ["Approve"], ["Approve"], 0.17),
+        Trial("Negatives", ["Yesterday", "Disapprove", "Approve all"], [], 0.16)
     ]
     private let bounds = CGRect(x: 0, y: 0, width: 560, height: 192)
     private var sheet: NSWindow!
@@ -93,7 +102,7 @@ private final class PracticeSimulation: NSObject, NSApplicationDelegate {
         for (slot, title) in (trial.blue + ["Send"]).enumerated() {
             let gray = slot == trial.blue.count
             let rect = CGRect(x: gray ? 24 : 24 + 175 * slot, y: gray ? 124 : 53,
-                              width: title == "Send" || title.isEmpty ? 95 : 144, height: 30)
+                              width: title == "Send" || title == "Allow" || title.isEmpty ? 95 : 144, height: 30)
             let button = FixtureButton(frame: rect)
             button.isBordered = false
             button.setButtonType(.momentaryPushIn)
@@ -148,10 +157,10 @@ private final class PracticeSimulation: NSObject, NSApplicationDelegate {
         let trial = trials[index]
         let decision = gate.observe(hits, candidates: candidates, at: now)
         if decision == .ready {
-            guard trial.expectsPress, attempted == nil, hits.count == 1, let hit = hits.first,
+            guard trial.expectsPress, attempted == nil, let hit = gate.candidate, hit.label == trial.chosen,
                   let point = Mapping.center(of: hit.rect, pixels: size, bounds: bounds),
                   let button = buttons.first(where: { $0.frame.contains(CGPoint(x: point.x, y: bounds.height - point.y)) }),
-                  button.blue, button.title == hit.label else {
+                  button.blue, button.title == hit.label, button === buttons.first(where: { $0.blue && $0.title == hit.label }) else {
                 issues.append("\(trial.name) duplicate or wrong target")
                 advance()
                 return
@@ -168,7 +177,7 @@ private final class PracticeSimulation: NSObject, NSApplicationDelegate {
             gate.didPress(hit, at: now)
         }
         if !trial.expectsPress {
-            if decision != (trial.held ? .held : hits.isEmpty ? .none : .ambiguous) {
+            if decision != (trial.held ? .held : .none) {
                 issues.append("\(trial.name) unexpected decision")
                 advance()
                 return
@@ -194,7 +203,7 @@ private final class PracticeSimulation: NSObject, NSApplicationDelegate {
     @objc private func received(_ sender: FixtureButton) {
         calls.append(sender.title)
         guard index < trials.count, attempted != nil, callback == nil,
-              buttons.contains(where: { $0 === sender }), sender.blue, trials[index].expected == [sender.title] else {
+              buttons.contains(where: { $0 === sender }), sender.blue, trials[index].chosen == sender.title else {
             issues.append("Unexpected callback")
             return
         }
@@ -209,7 +218,7 @@ private final class PracticeSimulation: NSObject, NSApplicationDelegate {
     private func ms(_ t: TimeInterval) -> Int { Int((t * 1000).rounded()) }
 
     private func finish() {
-        let expected = trials.filter(\.expectsPress).flatMap(\.expected)
+        let expected = trials.compactMap(\.chosen)
         if calls != expected || attempts != expected.count { issues.append("Unexpected callback sequence: \(calls)") }
         if cursorChanges != 0 { issues.append("Cursor location changed during \(cursorChanges) action(s)") }
         var lines = [
@@ -228,13 +237,13 @@ private final class PracticeSimulation: NSObject, NSApplicationDelegate {
         } catch { lines.append("Could not write report: \(error.localizedDescription)") }
         let text = lines.joined(separator: "\n")
         print(text)
-        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 610, height: 330),
+        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 610, height: 560),
                         styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "BlueTap local test"
         panel.hidesOnDeactivate = false
         panel.ignoresMouseEvents = true
         let label = NSTextField(wrappingLabelWithString: text)
-        label.frame = NSRect(x: 16, y: 16, width: 578, height: 298)
+        label.frame = NSRect(x: 16, y: 16, width: 578, height: 528)
         label.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         panel.contentView?.addSubview(label)
         panel.center()

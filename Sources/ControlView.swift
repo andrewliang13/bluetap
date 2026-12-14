@@ -8,7 +8,7 @@ struct ControlView: View {
     private var green: Color { dark ? .mint : Color(red: 0, green: 0.46, blue: 0.31) }
     private var panel: Color { dark ? .white.opacity(0.055) : .white }
     private var state: String {
-        if watcher.active { return "Auto-clicking" }
+        if watcher.active { return watcher.automatic ? "Practicing" : "Watching" }
         if watcher.target != nil { return "Preview" }
         return watcher.picking ? "Selecting" : "Idle"
     }
@@ -76,33 +76,40 @@ struct ControlView: View {
 
             VStack(alignment: .leading, spacing: 7) {
                 HStack {
-                    section("Blue buttons to click")
+                    section("Blue buttons to find")
                     Spacer()
                     Label("Cursor stays put", systemImage: "cursorarrow")
                         .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
                 }
                 VStack(spacing: 0) {
-                    choice("Send", enabled: $watcher.send)
-                    Divider().padding(.horizontal, 14)
-                    choice("Accept request", enabled: $watcher.accept)
+                    HStack(spacing: 0) {
+                        choice("Accept request", enabled: $watcher.buttons.accept)
+                        choice("Allow", enabled: $watcher.buttons.allow)
+                    }
+                    Divider().padding(.horizontal, 12)
+                    HStack(spacing: 0) {
+                        choice("Yes", enabled: $watcher.buttons.yes)
+                        choice("Approve", enabled: $watcher.buttons.approve)
+                    }
+                    Divider().padding(.horizontal, 12)
+                    HStack(spacing: 0) {
+                        choice("Send", enabled: $watcher.buttons.send)
+                        choice("Other blue", enabled: $watcher.buttons.other)
+                            .help("Include other named blue buttons for individual review.")
+                            .disabled(watcher.practiceSelected)
+                    }
                 }
                 .background(panel, in: RoundedRectangle(cornerRadius: 13))
                 .overlay(RoundedRectangle(cornerRadius: 13).stroke(Color.primary.opacity(0.07)))
                 .disabled(watcher.active)
             }
 
-            if !watcher.permission {
-                HStack(spacing: 10) {
-                    Image(systemName: "accessibility").font(.system(size: 19)).foregroundStyle(accent)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Accessibility required").font(.system(size: 13, weight: .semibold))
-                        Text("Enable BlueTap to click.").font(.system(size: 12)).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Open Settings", action: watcher.allow).controlSize(.regular)
-                }
-                .padding(12).background(accent.opacity(0.075), in: RoundedRectangle(cornerRadius: 12))
+            if watcher.practiceSelected {
+                Toggle("Run all practice steps automatically", isOn: $watcher.automaticPractice)
+                    .toggleStyle(.checkbox).font(.system(size: 12, weight: .medium))
+                    .disabled(watcher.active)
             }
+            accessPanel
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -117,7 +124,7 @@ struct ControlView: View {
                         Text(watcher.count == 1 ? "1 press" : "\(watcher.count) presses")
                             .monospacedDigit()
                         Spacer()
-                        if !watcher.last.isEmpty { Text("Last · " + watcher.last) }
+                        if !watcher.last.isEmpty { Text("Last · " + watcher.last).lineLimit(1) }
                     }.font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 10) {
@@ -126,6 +133,18 @@ struct ControlView: View {
                             Image(systemName: "xmark").font(.system(size: 14, weight: .semibold))
                                 .frame(width: 42, height: 42).background(panel, in: RoundedRectangle(cornerRadius: 12))
                         }.buttonStyle(.plain).help("End preview").accessibilityLabel("End preview")
+                    }
+                    if watcher.active && !watcher.automatic {
+                        let item = watcher.review
+                        Button(action: { if let item { watcher.confirm(item.id) } }) {
+                            Text(item.map { "Press “" + $0.hit.label + "”" } ?? "Waiting for button")
+                                .font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                                .frame(width: 250, height: 42)
+                                .contentShape(Rectangle())
+                        }
+                        .id(item?.id)
+                        .buttonStyle(ActionStyle(stop: false))
+                        .disabled(item == nil)
                     }
                     Button(action: primaryAction) {
                         HStack(spacing: 8) {
@@ -147,9 +166,39 @@ struct ControlView: View {
             }
         }
         .padding(.horizontal, 21).padding(.top, 7).padding(.bottom, 18)
-        .frame(width: 390)
+        .frame(width: 430)
         .background(dark ? Color(red: 0.095, green: 0.102, blue: 0.12) : Color(red: 0.963, green: 0.969, blue: 0.982))
         .tint(accent)
+    }
+
+    private var accessPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 9) {
+                Image(systemName: watcher.permission ? "checkmark.circle.fill" : "accessibility")
+                    .foregroundStyle(watcher.permission ? green : accent)
+                    .font(.system(size: 17))
+                Text(watcher.permission ? "Accessibility granted" : "Accessibility required")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer()
+                Button(action: watcher.checkAccess) {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.borderless).help("Check Accessibility again")
+                .accessibilityLabel("Recheck Accessibility")
+                if !watcher.permission {
+                    Button("Open Settings", action: watcher.openAccessSettings).controlSize(.small)
+                }
+            }
+            if !watcher.permission && watcher.showAccessHelp {
+                Text("Already enabled? Remove the old BlueTap entry in Accessibility, then add this copy with the + button.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Show this copy in Finder", action: watcher.revealCopy)
+                    .buttonStyle(.link).font(.system(size: 12, weight: .medium))
+            }
+        }
+        .padding(12)
+        .background((watcher.permission ? green : accent).opacity(0.075), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func section(_ title: String) -> some View {
@@ -158,13 +207,13 @@ struct ControlView: View {
     private func choice(_ name: String, enabled: Binding<Bool>) -> some View {
         HStack {
             Text(name).font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
-                .padding(.horizontal, 18).frame(minWidth: 80, minHeight: 27)
+                .lineLimit(1).padding(.horizontal, 12).frame(minWidth: 70, minHeight: 27)
                 .background(Color(red: 0.02, green: 0.38, blue: 0.78), in: Capsule())
                 .opacity(enabled.wrappedValue ? 1.0 : 0.52)
             Spacer()
             Toggle(name, isOn: enabled).labelsHidden().toggleStyle(.switch).controlSize(.small)
-                .accessibilityLabel("Click " + name)
-        }.padding(.horizontal, 14).frame(height: 48)
+                .accessibilityLabel("Find " + name)
+        }.padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 44)
     }
     private var windowDescription: String {
         guard let target = watcher.target else { return "Only this window will be watched." }
@@ -173,8 +222,8 @@ struct ControlView: View {
     private var primaryTitle: String {
         if watcher.active { return "Stop" }
         if watcher.target == nil { return watcher.picking ? "Choosing…" : "Choose window" }
-        if !watcher.send && !watcher.accept { return "Enable a button above" }
-        return "Start auto-clicking"
+        if !watcher.buttons.hasAny { return "Enable a button above" }
+        return watcher.automatic ? "Start practice" : "Start watching"
     }
     private func primaryAction() {
         if watcher.active { watcher.stop() }
@@ -183,9 +232,13 @@ struct ControlView: View {
     }
     private var footer: String {
         if watcher.active {
-            return watcher.shortcut ? "Press ⌃⌥⌘S or use the menu bar to stop." : "Use the BlueTap menu bar icon to stop."
+            let stop = watcher.shortcut ? "⌃⌥⌘S to stop." : "Stop from the menu bar."
+            return watcher.confirmShortcut ? "⌃⌥⌘Return to press the reviewed button. " + stop : stop
         }
-        return "Auto-clicking can send messages and approve requests without reviewing their contents."
+        if watcher.automatic {
+            return "Practice presses local sample buttons automatically."
+        }
+        return "Review each match before pressing. Only Practice runs automatically."
     }
 }
 

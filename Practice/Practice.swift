@@ -33,10 +33,11 @@ private final class Practice: NSObject, NSApplicationDelegate {
     private var heading: NSTextField!
     private var detail: NSTextField!
     private var confirm: PracticeButton!
+    private var mirror: PracticeButton!
     private var decline: PracticeButton!
     private var reset: PracticeButton!
     private var stage = Stage.send
-    private enum Stage { case send, waiting, accept, done, declined }
+    private enum Stage { case send, waiting, accept, allow, yes, approve, done, declined }
 
     static func main() {
         let app = NSApplication.shared
@@ -67,7 +68,7 @@ private final class Practice: NSObject, NSApplicationDelegate {
         let muted = NSColor(white: 0.74, alpha: 1)
         label("Practice window", 23, 18, 285, 29, 22, .bold)
         label("LOCAL ONLY", 335, 25, 95, 18, 11, .semibold, .systemMint).alignment = .right
-        label("In BlueTap, choose this window and start auto-clicking.", 24, 54, 407, 22, 13, .regular, muted)
+        label("Choose this window in BlueTap and select Start practice.", 24, 54, 407, 22, 13, .regular, muted)
 
         let card = NSView(frame: NSRect(x: 20, y: 90, width: 410, height: 172))
         card.wantsLayer = true
@@ -78,10 +79,13 @@ private final class Practice: NSObject, NSApplicationDelegate {
         heading = label("", 38, 132, 372, 24, 17, .semibold)
         detail = label("", 38, 162, 372, 23, 13, .regular, muted)
         confirm = button(38, 95, true, #selector(press))
+        mirror = button(190, 144, true, #selector(press))
+        mirror.title = "Accept request"
+        mirror.setAccessibilityLabel(mirror.title)
         decline = button(143, 105, false, #selector(declinePress))
         reset = button(38, 105, false, #selector(restart))
         reset.title = "Try again"
-        label("Nothing is sent or accepted outside this window.", 24, 278, 402, 18, 12, .regular, muted).alignment = .center
+        label("All actions are local. No permissions change.", 24, 278, 402, 18, 12, .regular, muted).alignment = .center
         restart()
         if let screen = NSScreen.main {
             let available = screen.visibleFrame
@@ -125,21 +129,27 @@ private final class Practice: NSObject, NSApplicationDelegate {
         step.stringValue = status
         heading.stringValue = title
         detail.stringValue = hint
-        confirm.isHidden = next != .send && next != .accept
-        decline.isHidden = confirm.isHidden
+        confirm.isHidden = [.waiting, .done, .declined].contains(next)
+        mirror.isHidden = next != .accept
+        decline.isHidden = confirm.isHidden || next == .accept
         reset.isHidden = next != .done && next != .declined
         if !confirm.isHidden {
-            let first = next == .send
-            confirm.title = first ? "Send" : "Accept request"
+            switch next {
+            case .send: confirm.title = "Send"; decline.title = "Don’t send"
+            case .accept: confirm.title = "Accept request"; decline.title = "Decline"
+            case .allow: confirm.title = "Allow"; decline.title = "Don’t Allow"
+            case .yes: confirm.title = "Yes"; decline.title = "No"
+            case .approve: confirm.title = "Approve"; decline.title = "Decline"
+            default: return
+            }
             confirm.setAccessibilityLabel(confirm.title)
-            confirm.frame.size.width = first ? 95 : 144
-            decline.title = first ? "Don’t send" : "Decline"
+            confirm.frame.size.width = next == .accept ? 144 : 95
             decline.frame.origin.x = confirm.frame.maxX + 10
         }
     }
 
     @objc private func restart() {
-        render(.send, "STEP 1 OF 2", "Send a sample message", "BlueTap should press only the blue button.")
+        render(.send, "STEP 1 OF 5", "Send a sample message", "BlueTap should press only the blue button.")
     }
 
     @objc private func press() {
@@ -148,16 +158,22 @@ private final class Practice: NSObject, NSApplicationDelegate {
             render(.waiting, "STEP 1 COMPLETE", "Send was pressed", "The next button will appear in a moment.")
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                 guard let self, self.stage == .waiting else { return }
-                self.render(.accept, "STEP 2 OF 2", "Accept a sample request", "Watch for a second press from BlueTap.")
+                self.render(.accept, "STEP 2 OF 5", "Accept a sample request", "Both copies represent the same request.")
             }
         case .accept:
-            render(.done, "PRACTICE COMPLETE", "Both buttons were pressed", "Stop BlueTap before choosing a different window.")
+            render(.allow, "STEP 3 OF 5", "Allow a sample action", "The next step will have a Yes button.")
+        case .allow:
+            render(.yes, "STEP 4 OF 5", "Choose Yes", "The gray No button should stay untouched.")
+        case .yes:
+            render(.approve, "STEP 5 OF 5", "Approve a sample action", "This completes the local test.")
+        case .approve:
+            render(.done, "PRACTICE COMPLETE", "All five steps completed", "Stop BlueTap before choosing a different window.")
         default: break
         }
     }
 
     @objc private func declinePress() {
-        guard stage == .send || stage == .accept else { return }
-        render(.declined, "PRACTICE STOPPED", "The gray button was pressed", "Try again with both BlueTap switches on.")
+        guard !decline.isHidden else { return }
+        render(.declined, "PRACTICE STOPPED", "The gray button was pressed", "Try again with all five label switches on.")
     }
 }

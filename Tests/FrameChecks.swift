@@ -63,6 +63,7 @@ enum FrameChecks {
         }
         func expect(_ label: String?, regions: Int = 1) -> FrameScanner.Scan {
             waitForCallback()
+            precondition(scanner.hasCurrentScan)
             guard let result = scan else { fatalError("Unexpected scanner failure") }
             scan = nil
             precondition(result.size == CGSize(width: width, height: height))
@@ -79,6 +80,7 @@ enum FrameChecks {
             failure = nil
         }
         func noReplay() {
+            precondition(!scanner.hasCurrentScan)
             scanner.tick()
             precondition(scan == nil && failure == nil)
         }

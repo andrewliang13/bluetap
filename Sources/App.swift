@@ -2,34 +2,64 @@ import AppKit
 import Carbon.HIToolbox
 import SwiftUI
 
-/// Registered only during active clicking, never used to start the app.
-private final class StopKey {
+/// Carbon delivers only the registered shortcuts. Ignore repeated key-down
+/// events until Return is released, including when a new review appears.
+private final class WatchKeys {
     private var handler: EventHandlerRef?
-    private var key: EventHotKeyRef?
-    private let action: () -> Void
-    init(action: @escaping () -> Void) { self.action = action }
+    private var stopKey: EventHotKeyRef?
+    private var confirmKey: EventHotKeyRef?
+    private var held = false
+    private weak var watcher: Watcher?
 
-    func register() -> Bool {
-        if key != nil { return true }
-        var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let status = InstallEventHandler(GetApplicationEventTarget(), { _, _, pointer in
-            guard let pointer else { return OSStatus(eventNotHandledErr) }
-            let stop = Unmanaged<StopKey>.fromOpaque(pointer).takeUnretainedValue()
-            DispatchQueue.main.async { stop.action() }
+    func register(_ watcher: Watcher) {
+        guard handler == nil else { return }
+        self.watcher = watcher
+        var types = [kEventHotKeyPressed, kEventHotKeyReleased].map {
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0))
+        }
+        let status = InstallEventHandler(GetApplicationEventTarget(), { _, event, pointer in
+            guard let event, let pointer else { return OSStatus(eventNotHandledErr) }
+            var key = EventHotKeyID()
+            let code = GetEventParameter(event, EventParamName(kEventParamDirectObject),
+                                         EventParamType(typeEventHotKeyID), nil,
+                                         MemoryLayout<EventHotKeyID>.size, nil, &key)
+            guard code == noErr, key.signature == 0x42544150 else { return OSStatus(eventNotHandledErr) }
+            let keys = Unmanaged<WatchKeys>.fromOpaque(pointer).takeUnretainedValue()
+            keys.receive(key.id, down: GetEventKind(event) == UInt32(kEventHotKeyPressed))
             return noErr
-        }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), &handler)
-        guard status == noErr else { return false }
-        let keyID = EventHotKeyID(signature: 0x42544150, id: 1)
-        let result = RegisterEventHotKey(UInt32(kVK_ANSI_S), UInt32(controlKey | optionKey | cmdKey),
-                                         keyID, GetApplicationEventTarget(), 0, &key)
-        if result != noErr { clear() }
-        return result == noErr
+        }, 2, &types, Unmanaged.passUnretained(self).toOpaque(), &handler)
+        guard status == noErr else { return }
+        let mods = UInt32(controlKey | optionKey | cmdKey)
+        watcher.shortcut = RegisterEventHotKey(UInt32(kVK_ANSI_S), mods,
+            EventHotKeyID(signature: 0x42544150, id: 1), GetApplicationEventTarget(), 0, &stopKey) == noErr
+        if !watcher.automatic {
+            watcher.confirmShortcut = RegisterEventHotKey(UInt32(kVK_Return), mods,
+                EventHotKeyID(signature: 0x42544150, id: 2), GetApplicationEventTarget(), 0, &confirmKey) == noErr
+        }
     }
+
+    private func receive(_ id: UInt32, down: Bool) {
+        guard let watcher, watcher.active else { return }
+        if id == 1 {
+            if down { DispatchQueue.main.async { watcher.stop() } }
+        } else if id == 2 {
+            defer { held = down }
+            guard down, !held, let token = watcher.review?.id else { return }
+            DispatchQueue.main.async { watcher.confirm(token, shortcut: true) }
+        }
+    }
+
     func clear() {
-        if let key { UnregisterEventHotKey(key) }
+        if let stopKey { UnregisterEventHotKey(stopKey) }
+        if let confirmKey { UnregisterEventHotKey(confirmKey) }
         if let handler { RemoveEventHandler(handler) }
-        key = nil
+        stopKey = nil
+        confirmKey = nil
         handler = nil
+        held = false
+        watcher?.shortcut = false
+        watcher?.confirmShortcut = false
+        watcher = nil
     }
     deinit { clear() }
 }
@@ -39,7 +69,7 @@ final class BlueTapApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: NSWindow!
     private var watcher: Watcher!
     private var tray: NSStatusItem?
-    private lazy var key = StopKey { [weak self] in self?.stopNow() }
+    private let keys = WatchKeys()
 
     static func main() {
         let app = NSApplication.shared
@@ -98,8 +128,8 @@ final class BlueTapApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func syncMenu() {
-        if !watcher.active { key.clear(); watcher.shortcut = false }
-        else if !watcher.shortcut { watcher.shortcut = key.register() }
+        if watcher.active { keys.register(watcher) }
+        else { keys.clear() }
         guard watcher.target != nil else {
             if let tray { NSStatusBar.system.removeStatusItem(tray) }
             tray = nil
@@ -109,11 +139,11 @@ final class BlueTapApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let active = watcher.active
         let symbol = active ? "cursorarrow.click.2" : "viewfinder"
         tray?.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "BlueTap")
-        tray?.button?.toolTip = active ? "BlueTap is clicking" : "BlueTap preview"
+        tray?.button?.toolTip = active ? "BlueTap is watching" : "BlueTap preview"
         let menu = NSMenu()
         let text = active ? "BlueTap · \(watcher.count) presses" : "BlueTap · Preview"
         menu.addItem(withTitle: text, action: nil, keyEquivalent: "")
-        menu.addItem(withTitle: active ? "Stop auto-clicking" : "End preview",
+        menu.addItem(withTitle: active ? "Stop watching" : "End preview",
                      action: #selector(stopNow), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Show BlueTap", action: #selector(show), keyEquivalent: "").target = self
         menu.addItem(.separator())

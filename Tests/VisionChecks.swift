@@ -41,6 +41,33 @@ enum VisionChecks {
         Tile(title: "Send!"),
         Tile(title: "Send…"),
         Tile(title: "Accept request.", width: 150),
+        Tile(title: "Allow", expected: "Allow"),
+        Tile(title: "allow", color: .systemBlue, expected: "Allow"),
+        Tile(title: "ALLOW", expected: "Allow"),
+        Tile(title: "Allow", color: .darkGray),
+        Tile(title: "Don’t Allow", width: 144),
+        Tile(title: "Don't allow", width: 144),
+        Tile(title: "Allow once", width: 144),
+        Tile(title: "Always allow", width: 144),
+        Tile(title: "Allow access", width: 144),
+        Tile(title: "Disallow"),
+        Tile(title: "Allow?"),
+        Tile(title: "Alloy"),
+        Tile(title: "Yes", width: 52, expected: "Yes"),
+        Tile(title: "YES", expected: "Yes"),
+        Tile(title: "yes", color: .systemBlue, expected: "Yes"),
+        Tile(title: "Approve", expected: "Approve"),
+        Tile(title: "approve", color: .systemBlue, expected: "Approve"),
+        Tile(title: "APPROVE", expected: "Approve"),
+        Tile(title: "Yes", color: .darkGray),
+        Tile(title: "Approve", color: .systemGreen),
+        Tile(title: "Yesterday"),
+        Tile(title: "Yes?"),
+        Tile(title: "Approve all", width: 140),
+        Tile(title: "Disapprove"),
+        Tile(title: "Don't approve", width: 138),
+        Tile(title: "Approved"),
+        Tile(title: "No"),
     ]
 
     static func frame(_ index: Int, scale: CGFloat, source: [Tile] = tiles) -> CGRect {
@@ -48,7 +75,7 @@ enum VisionChecks {
             .applying(CGAffineTransform(scaleX: scale, y: scale))
     }
 
-    static func render(scale: CGFloat, dark: Bool, source: [Tile] = tiles, width: Int = 568, height: Int = 914) -> CGImage {
+    static func render(scale: CGFloat, dark: Bool, source: [Tile] = tiles, width: Int = 568, height: Int = 1720) -> CGImage {
         let context = CGContext(data: nil, width: Int(CGFloat(width)*scale), height: Int(CGFloat(height)*scale), bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         context.scaleBy(x: scale, y: scale)
         NSGraphicsContext.saveGraphicsState()
@@ -88,6 +115,7 @@ enum VisionChecks {
 
     static func transitions() throws -> String {
         let send = Tile(title: "Send", expected: "Send")
+        let allow = Tile(title: "Allow", expected: "Allow")
         let gray = Tile(title: "Send", color: .darkGray)
         let accept = Tile(title: "Accept request", width: 144, expected: "Accept request")
         // A button with no ink is still a blue candidate. A gray button, or a
@@ -95,7 +123,10 @@ enum VisionChecks {
         let steps: [[Tile]] = [
             [send], [Tile(title: "Sent")], [Tile(title: "")], [], [gray, send],
             [gray, accept], [gray, Tile(title: "Accept requests", width: 144)],
-            [accept], [gray], [send, send], [send, accept], []
+            [accept], [gray], [send, send], [send, accept], [],
+            [allow], [send], [allow], [Tile(title: "Alloy")], [allow, send], [],
+            [Tile(title: "Yes", expected: "Yes")], [Tile(title: "Approve", expected: "Approve")],
+            [accept, accept], [accept], [], [Tile(title: "Approved")]
         ]
         let frames = steps.map { paddedBuffer(render(scale: 2, dark: true, source: $0, width: 368, height: 112)) }
         let cache = ButtonVision.Cache()
