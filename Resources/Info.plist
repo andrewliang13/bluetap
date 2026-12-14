@@ -6,13 +6,13 @@
 <key>CFBundleDisplayName</key><string>BlueTap</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIdentifier</key><string>local.bluetap.desktop</string>
-<key>CFBundleVersion</key><string>4</string>
-<key>CFBundleShortVersionString</key><string>1.3</string>
+<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleShortVersionString</key><string>1.4</string>
 <key>CFBundleIconFile</key><string>AppIcon.icns</string>
 <key>LSMinimumSystemVersion</key><string>15.2</string>
 <key>LSMultipleInstancesProhibited</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSScreenCaptureUsageDescription</key><string>BlueTap checks blue button labels in the single window you choose. Images stay on this Mac.</string>
-<key>NSAccessibilityUsageDescription</key><string>BlueTap uses Accessibility to press the buttons you enable in your chosen window when you confirm a match or start Practice.</string>
+<key>NSAccessibilityUsageDescription</key><string>BlueTap uses Accessibility to automatically press matching blue buttons in your chosen window without moving your cursor.</string>
 </dict></plist>

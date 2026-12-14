@@ -29,8 +29,9 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
     private var inspected: [(rect: CGRect, label: String?, until: TimeInterval)] = []
     private var previewOrder = ButtonOrder()
     private(set) var practiceSelected = false
-    @Published var automaticPractice = true
-    var automatic: Bool { practiceSelected && automaticPractice }
+    @Published var autoClick = true
+    @Published var repeatUnchanged = true
+    var automatic: Bool { autoClick }
     private var feed: WindowFeed?
     private var gate = ClickGate()
     private var lastBounds: CGRect?
@@ -137,14 +138,20 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
         guard access.refresh(), canStart, !active else { return }
         count = 0
         last = ""
-        gate = ClickGate(order: previewOrder)
+        if automatic && !practiceSelected {
+            gate = ClickGate(order: previewOrder,
+                             mirrorGrace: 0.70,
+                             repressInterval: repeatUnchanged ? 1.25 : nil)
+        } else {
+            gate = ClickGate(order: previewOrder)
+        }
         retryTime = 0
         previousControl = nil
         uncertain = false
         active = true
         checkBoundsAt = 0
         setTimer()
-        note = "Watching for a matching button."
+        note = automatic ? "Auto-clicking blue buttons…" : "Watching for a matching button."
         changed?()
     }
     func stop(_ message: String = "Stopped. Choose a window to start again.") {
@@ -158,7 +165,6 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
         skipped = []
         inspected = []
         practiceSelected = false
-        automaticPractice = true
         previewOrder = ButtonOrder()
         target = nil
         gate = ClickGate()
@@ -241,9 +247,14 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
         checkBoundsAt = time + 0.1
         guard let bounds = WindowPress.currentBounds(windowID: target.id, pid: target.pid) else {
             interrupt()
+            if WindowPress.windowExists(windowID: target.id, pid: target.pid) {
+                hiddenSince = nil
+                update("Paused while the window is hidden or on another Space.")
+                return
+            }
             if hiddenSince == nil { hiddenSince = now }
             if now - (hiddenSince ?? now) > 1.4 {
-                stop("Window closed or hidden. Restore it and choose it again.")
+                stop("Window closed. Restore or reopen it and choose it again.")
             } else { update("Waiting for the window to return.") }
             return
         }
@@ -267,22 +278,25 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
         gate.interrupt()
     }
 
-    /// For app-specific labels, inspect at most one extra blue region per
-    /// tick. A shape alone never produces a review or a press.
+    /// Inspect blue candidate regions through Accessibility so both icon+text
+    /// buttons and app-specific blue button labels can be matched accurately.
     private func matches(_ scan: FrameScanner.Scan, target: TargetWindow, bounds: CGRect) -> [ButtonHit] {
         var hits = scan.hits.filter { buttons.includes($0.label) }
-        guard buttons.other, !practiceSelected, permission else { return hits }
+        guard !practiceSelected, permission else { return hits }
         let extra = scan.candidates.filter { rect in !scan.hits.contains { $0.rect == rect } }
         let time = now
         inspected.removeAll { !extra.contains($0.rect) }
-        if let rect = extra.first(where: { rect in !inspected.contains { $0.rect == rect && $0.until > time } }),
-           let point = Mapping.center(of: rect, pixels: scan.size, bounds: bounds) {
+        var checked = 0
+        for rect in extra where checked < 4 {
+            guard !inspected.contains(where: { $0.rect == rect && $0.until > time }),
+                  let point = Mapping.center(of: rect, pixels: scan.size, bounds: bounds) else { continue }
+            checked += 1
             let result = WindowPress.attempt(windowID: target.id, pid: target.pid, bounds: bounds,
-                                              point: point, label: nil, intent: .inspect)
+                                             point: point, label: nil, intent: .inspect)
             var label: String?
             if case .available(_, let name) = result { label = name }
             inspected.removeAll { $0.rect == rect }
-            inspected.append((rect, label, now + (label == nil ? 0.7 : 0.25)))
+            inspected.append((rect, label, now + (label == nil ? 0.5 : 0.25)))
         }
         for item in inspected {
             if let name = item.label, buttons.includes(name) {
@@ -299,7 +313,7 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
         if !active {
             if let first = previewOrder.update(hits).first {
                 update("Preview · “\(first.label)”" + (hits.count > 1 ? " first of \(hits.count) matches." : ""))
-            } else { update("Preview only. Waiting for a match.") }
+            } else { update("Preview only. Waiting for a blue button.") }
             return
         }
         let time = now
@@ -313,7 +327,7 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
             retryTime = 0
         }
         switch decision {
-        case .none: update("Watching for a matching button.")
+        case .none: update(automatic ? "Auto-clicking blue buttons…" : "Watching for a matching button.")
         case .settling:
             if let hit = gate.candidate { update("Checking “\(hit.label)”…") }
         case .held:
@@ -334,7 +348,7 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
             if let review, !review.hit.matches(hit) { self.review = nil }
             guard time >= retryTime, access.refresh() else { return }
             let result = WindowPress.attempt(windowID: target.id, pid: target.pid, bounds: bounds,
-                                             point: point, label: hit.label, intent: automatic ? .practice : .inspect)
+                                             point: point, label: hit.label, intent: automatic ? .auto : .inspect)
             if case .available(let element, _) = result {
                 retryTime = now + 0.15
                 if review.map({ !CFEqual($0.element, element) }) ?? true {

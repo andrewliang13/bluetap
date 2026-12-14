@@ -77,7 +77,7 @@ enum ButtonVision {
             var bgra = pixels + row * rowBytes
             for column in 0..<width {
                 let r = Int(bgra[2]), g = Int(bgra[1]), b = Int(bgra[0])
-                if b >= 162, r <= 100, g <= 178, g - r >= 15, b - g >= 34, b - r >= 100, bgra[3] >= 230 {
+                if b >= 150, r <= 100, g <= 178, g - r >= 15, b - g >= 34, b - r >= 95, bgra[3] >= 230 {
                     blue[start + column] = 1
                 }
                 bgra += 4
@@ -106,7 +106,7 @@ enum ButtonVision {
                 if head >= 65536 { queue.removeFirst(head); head = 0 }
             }
             let w = x1 - x0 + 1, h = y1 - y0 + 1
-            guard h >= 14, h <= 300, w >= 32, w * 10 >= h * 14, w <= h * 10,
+            guard h >= 14, h <= 300, w >= 32, w * 10 >= h * 13, w <= h * 14,
                   count >= 3 * w * h / 5, x0 > 0, y0 > 0, x1 < width-1, y1 < height-1 else { continue }
             candidates.append(CGRect(x: x0, y: y0, width: w, height: h))
         }

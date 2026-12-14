@@ -139,7 +139,7 @@ final class BlueTapApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let active = watcher.active
         let symbol = active ? "cursorarrow.click.2" : "viewfinder"
         tray?.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "BlueTap")
-        tray?.button?.toolTip = active ? "BlueTap is watching" : "BlueTap preview"
+        tray?.button?.toolTip = active ? (watcher.automatic ? "BlueTap is auto-clicking" : "BlueTap is watching") : "BlueTap preview"
         let menu = NSMenu()
         let text = active ? "BlueTap · \(watcher.count) presses" : "BlueTap · Preview"
         menu.addItem(withTitle: text, action: nil, keyEquivalent: "")

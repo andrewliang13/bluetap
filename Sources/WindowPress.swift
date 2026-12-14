@@ -9,6 +9,8 @@ enum PressResult {
 }
 
 enum WindowPress {
+    private static var awakenedPIDs: Set<pid_t> = []
+
     /// Quartz desktop coordinates in points, with the primary display's origin at top left.
     static func currentBounds(windowID: CGWindowID, pid: pid_t) -> CGRect? {
         guard windowID != 0, pid > 0,
@@ -21,6 +23,15 @@ enum WindowPress {
               let frame = CGRect(dictionaryRepresentation: fields),
               !frame.isEmpty else { return nil }
         return frame
+    }
+
+    /// True if the window still exists (even if minimized or on another Space).
+    static func windowExists(windowID: CGWindowID, pid: pid_t) -> Bool {
+        guard windowID != 0, pid > 0,
+              let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, windowID) as? [[String: Any]],
+              let row = info.first else { return false }
+        return row[kCGWindowNumber as String] as? CGWindowID == windowID &&
+            row[kCGWindowOwnerPID as String] as? pid_t == pid
     }
 
     /// A timeout, temporary failure or hidden window is not proof that the
@@ -42,7 +53,7 @@ enum WindowPress {
 
     enum Intent {
         case inspect
-        case practice
+        case auto
         case confirm(AXUIElement, shortcut: Bool)
     }
 
@@ -54,7 +65,7 @@ enum WindowPress {
         }
         guard AXIsProcessTrusted() else { return .blocked("Enable Accessibility for BlueTap") }
         guard let owner = NSRunningApplication(processIdentifier: pid),
-              owner.activationPolicy == .regular, let bundle = owner.bundleIdentifier,
+              owner.activationPolicy != .prohibited, let bundle = owner.bundleIdentifier,
               !["com.apple.systempreferences", "com.apple.SecurityAgent",
                 "com.apple.UserNotificationCenter", "com.apple.CoreServicesUIAgent",
                 "com.apple.SystemUIServer", "com.apple.controlcenter"].contains(bundle) else {
@@ -62,10 +73,8 @@ enum WindowPress {
         }
         switch intent {
         case .inspect: break
-        case .practice:
-            guard isPractice(pid), let label, ButtonSelection.canonical(label) == label else {
-                return .blocked("Automatic presses are available in Practice only.")
-            }
+        case .auto:
+            guard let label, !label.isEmpty else { return .blocked("Button label is empty") }
         case .confirm:
             guard let label, !label.isEmpty else { return .blocked("Review the button again.") }
         }
@@ -75,13 +84,34 @@ enum WindowPress {
                   abs(live.minX - bounds.minX) <= 0.5, abs(live.minY - bounds.minY) <= 0.5,
                   abs(live.width - bounds.width) <= 0.5, abs(live.height - bounds.height) <= 0.5,
                   live.contains(point) else { return false }
-            // AppKit uses the primary display's *bottom* left, including on mixed-scale desktops.
-            let location = NSPoint(x: point.x, y: CGDisplayBounds(CGMainDisplayID()).height - point.y)
-            return NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0) == Int(windowID)
+            if case .confirm = intent {
+                // AppKit uses the primary display's *bottom* left, including on mixed-scale desktops.
+                let location = NSPoint(x: point.x, y: CGDisplayBounds(CGMainDisplayID()).height - point.y)
+                return NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0) == Int(windowID)
+            }
+            // In auto/inspect mode, allow another app's window to overlap the target
+            // while still blocking if the target app itself placed a window or popup above this button.
+            if let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements], windowID) as? [[String: Any]] {
+                for row in above {
+                    guard row[kCGWindowOwnerPID as String] as? pid_t == pid,
+                          let alpha = row[kCGWindowAlpha as String] as? Double, alpha > 0.01,
+                          let fields = row[kCGWindowBounds as String] as? NSDictionary,
+                          let frame = CGRect(dictionaryRepresentation: fields),
+                          frame.contains(point) else { continue }
+                    return false
+                }
+            }
+            return true
         }
         guard stillVisible() else { return .blocked("Keep the selected button visible") }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
+        if !awakenedPIDs.contains(pid) {
+            if awakenedPIDs.count > 32 { awakenedPIDs.removeAll() }
+            awakenedPIDs.insert(pid)
+            // Wake Chromium/Electron apps that build their accessibility tree lazily.
+            AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        }
         func hitTest() -> AXUIElement? {
             var result: AXUIElement?
             guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &result) == .success,
@@ -90,11 +120,14 @@ enum WindowPress {
         }
         guard let hit = hitTest() else { return .blocked("Unable to verify the control") }
         func inputIsClear() -> Bool {
-            if case .inspect = intent { return true }
-            guard NSEvent.pressedMouseButtons == 0 else { return false }
-            let keys = NSEvent.modifierFlags.intersection([.control, .command, .option, .shift])
-            if case .confirm(_, true) = intent { return keys.subtracting([.control, .command, .option]).isEmpty }
-            return keys.isEmpty
+            switch intent {
+            case .inspect, .auto: return true
+            case .confirm(_, let shortcut):
+                guard NSEvent.pressedMouseButtons == 0 else { return false }
+                let keys = NSEvent.modifierFlags.intersection([.control, .command, .option, .shift])
+                if shortcut { return keys.subtracting([.control, .command, .option]).isEmpty }
+                return keys.isEmpty
+            }
         }
         guard inputIsClear() else { return .blocked("Waiting for you to release the mouse or modifier keys.") }
         func ready() -> Bool {
@@ -104,24 +137,43 @@ enum WindowPress {
         let changed = PressResult.blocked("Waiting for a stable button")
         var element = hit
         var childText: AXUIElement?
-        for _ in 0..<8 {
+        for _ in 0..<12 {
             AXUIElementSetMessagingTimeout(element, 0.12)
             guard belongsTo(element, pid), let role = attribute(element, kAXRoleAttribute) as? String else {
                 return changed
             }
             let enabled = attribute(element, kAXEnabledAttribute) as? Bool
             if enabled == false { return .blocked("Button is disabled") }
-            if role == kAXButtonRole {
-                guard enabled == true else { return .blocked("Button state is unknown") }
-                func readName() -> String? {
-                    let child = childText.flatMap { firstText($0, [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute]) }
-                    let name = firstText(element, [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute]) ?? child
-                    guard let name, name.count <= 48,
-                          !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
-                          child == nil || child?.lowercased() == name.lowercased() else { return nil }
-                    return ButtonSelection.canonical(name) ?? name
+            let isButton = role == kAXButtonRole || (role == "AXLink" && label != nil)
+            if isButton {
+                func readNames() -> [String] {
+                    var names: [String] = []
+                    func add(_ raw: String?) {
+                        guard let raw, !raw.isEmpty, raw.count <= 64,
+                              !raw.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return }
+                        let normalized = ButtonSelection.canonical(raw) ?? raw
+                        if !names.contains(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
+                            names.append(normalized)
+                        }
+                    }
+                    add(firstText(element, [kAXTitleAttribute]))
+                    add(childText.flatMap { firstText($0, [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute]) })
+                    if names.isEmpty { add(descendantText(of: element)) }
+                    add(firstText(element, [kAXDescriptionAttribute, kAXValueAttribute]))
+                    return names
                 }
-                guard let name = readName(), label == nil || label == name else {
+                func matchedName() -> String? {
+                    let names = readNames()
+                    if let expected = label {
+                        if names.isEmpty { return expected }
+                        if names.contains(where: { $0.caseInsensitiveCompare(expected) == .orderedSame }) {
+                            return expected
+                        }
+                        return nil
+                    }
+                    return names.first
+                }
+                guard let name = matchedName() else {
                     return .blocked("Button label does not match")
                 }
                 if case .confirm(let reviewed, _) = intent, !CFEqual(element, reviewed) {
@@ -132,8 +184,8 @@ enum WindowPress {
                       (actions as? [String])?.contains(kAXPressAction) == true else {
                     return .blocked("Button does not support pressing")
                 }
-                guard ready(), attribute(element, kAXEnabledAttribute) as? Bool == true,
-                      readName() == name, stillVisible(), inputIsClear(),
+                guard ready(), attribute(element, kAXEnabledAttribute) as? Bool != false,
+                      matchedName() == name, stillVisible(), inputIsClear(),
                       ProcessInfo.processInfo.systemUptime - start < 0.35 else { return changed }
                 guard AXIsProcessTrusted() else { return .blocked("Enable Accessibility for BlueTap") }
                 if case .inspect = intent { return .available(element, name) }
@@ -148,8 +200,9 @@ enum WindowPress {
             if role == kAXWindowRole { break }
             if role == kAXStaticTextRole {
                 childText = element
-            } else if ![kAXGroupRole, kAXScrollAreaRole, kAXSheetRole, "AXWebArea"].contains(role) {
-                // Do not treat an image, link, text input, or other control as a button.
+            } else if ![kAXGroupRole, kAXImageRole, kAXScrollAreaRole, kAXSheetRole,
+                        "AXWebArea", "AXGenericElement", "AXUnknown"].contains(role) {
+                // Do not treat a text input, checkbox, or other unrelated control as a button.
                 return .blocked("Different control at this position")
             }
             guard let parent = attribute(element, kAXParentAttribute),
@@ -159,6 +212,31 @@ enum WindowPress {
         // AXPress is the only input path. Never post, warp, or restore the
         // pointer, even for a canvas which only looks like a button.
         return .blocked("No accessible button here. Cursor-free clicking requires a button exposed by the app.")
+    }
+
+    private static func descendantText(of root: AXUIElement) -> String? {
+        var parts: [String] = []
+        var visited = 0
+        func walk(_ node: AXUIElement, depth: Int) {
+            guard depth < 4, visited < 16 else { return }
+            guard let raw = attribute(node, kAXChildrenAttribute) as? [AXUIElement] else { return }
+            for child in raw {
+                guard visited < 16 else { return }
+                visited += 1
+                AXUIElementSetMessagingTimeout(child, 0.08)
+                let role = attribute(child, kAXRoleAttribute) as? String
+                if role == kAXStaticTextRole {
+                    if let text = firstText(child, [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute]) {
+                        parts.append(text)
+                    }
+                } else if role == kAXGroupRole || role == "AXGenericElement" || role == "AXUnknown" {
+                    walk(child, depth: depth + 1)
+                }
+            }
+        }
+        walk(root, depth: 0)
+        let joined = parts.joined(separator: " ").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        return joined.isEmpty ? nil : joined
     }
 
     private static func belongsTo(_ element: AXUIElement, _ pid: pid_t) -> Bool {

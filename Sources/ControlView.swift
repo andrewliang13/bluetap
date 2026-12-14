@@ -8,7 +8,10 @@ struct ControlView: View {
     private var green: Color { dark ? .mint : Color(red: 0, green: 0.46, blue: 0.31) }
     private var panel: Color { dark ? .white.opacity(0.055) : .white }
     private var state: String {
-        if watcher.active { return watcher.automatic ? "Practicing" : "Watching" }
+        if watcher.active {
+            if watcher.practiceSelected { return watcher.automatic ? "Practicing" : "Watching" }
+            return watcher.automatic ? "Auto-clicking" : "Watching"
+        }
         if watcher.target != nil { return "Preview" }
         return watcher.picking ? "Selecting" : "Idle"
     }
@@ -76,7 +79,7 @@ struct ControlView: View {
 
             VStack(alignment: .leading, spacing: 7) {
                 HStack {
-                    section("Blue buttons to find")
+                    section("Blue buttons to click")
                     Spacer()
                     Label("Cursor stays put", systemImage: "cursorarrow")
                         .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
@@ -95,7 +98,7 @@ struct ControlView: View {
                     HStack(spacing: 0) {
                         choice("Send", enabled: $watcher.buttons.send)
                         choice("Other blue", enabled: $watcher.buttons.other)
-                            .help("Include other named blue buttons for individual review.")
+                            .help("Automatically include other positive named blue buttons that pop up.")
                             .disabled(watcher.practiceSelected)
                     }
                 }
@@ -104,10 +107,17 @@ struct ControlView: View {
                 .disabled(watcher.active)
             }
 
-            if watcher.practiceSelected {
-                Toggle("Run all practice steps automatically", isOn: $watcher.automaticPractice)
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Auto-press blue buttons automatically", isOn: $watcher.autoClick)
                     .toggleStyle(.checkbox).font(.system(size: 12, weight: .medium))
                     .disabled(watcher.active)
+                if watcher.autoClick && !watcher.practiceSelected {
+                    Toggle("Keep pressing queued / persistent buttons", isOn: $watcher.repeatUnchanged)
+                        .toggleStyle(.checkbox).font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(.secondary)
+                        .disabled(watcher.active)
+                        .help("Re-presses when an app swaps queued requests into the same button slot.")
+                }
             }
             accessPanel
 
@@ -223,7 +233,8 @@ struct ControlView: View {
         if watcher.active { return "Stop" }
         if watcher.target == nil { return watcher.picking ? "Choosing…" : "Choose window" }
         if !watcher.buttons.hasAny { return "Enable a button above" }
-        return watcher.automatic ? "Start practice" : "Start watching"
+        if watcher.practiceSelected { return watcher.automatic ? "Start practice" : "Start watching" }
+        return watcher.automatic ? "Start auto-clicking" : "Start watching"
     }
     private func primaryAction() {
         if watcher.active { watcher.stop() }
@@ -236,9 +247,11 @@ struct ControlView: View {
             return watcher.confirmShortcut ? "⌃⌥⌘Return to press the reviewed button. " + stop : stop
         }
         if watcher.automatic {
-            return "Practice presses local sample buttons automatically."
+            return watcher.practiceSelected
+                ? "Practice presses local sample buttons automatically."
+                : "Automatically presses matching blue buttons without moving your cursor."
         }
-        return "Review each match before pressing. Only Practice runs automatically."
+        return "Manual review mode. Turn on Auto-press above to click automatically."
     }
 }
 

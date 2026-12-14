@@ -1,31 +1,25 @@
-# BlueTap 1.3
+# BlueTap 1.4
 
-BlueTap finds blue buttons in a single macOS window and uses Accessibility to press them without moving the cursor. It runs on Apple silicon with macOS 15.2 or later.
+BlueTap automatically finds and presses blue action buttons in a chosen macOS window using Accessibility, without moving your cursor or stealing focus. It runs on Apple silicon with macOS 15.2 or later.
 
-**In other apps, each action needs your confirmation.** Read the request in the selected window before pressing. A short label like “Allow” cannot tell you what the app will do. Unattended playback is limited to the bundled Practice helper.
+## Start auto-clicking
 
-## Start watching
+1. Open BlueTap. If it shows **Accessibility required**, select **Open Settings** and enable the running copy under Privacy & Security → Accessibility. The status refreshes automatically while BlueTap is open.
+2. Select **Choose window** and pick one window (e.g. Muse, Chrome, Safari, or any native/Electron app). Enable any of **Accept request**, **Allow**, **Yes**, **Approve**, **Send**, and **Other blue** (all enabled by default; negative buttons like Cancel / Don’t accept are excluded).
+3. Leave **Auto-press blue buttons automatically** enabled and select **Start auto-clicking**. BlueTap immediately presses matching blue buttons as they appear without moving your cursor—even while you type or work in another window. Uncheck **Auto-press** if you prefer manual per-button confirmation (`⌃⌥⌘Return`).
+4. Use **Stop**, the menu bar icon, or `⌃⌥⌘S` at any time to stop. The watcher also stops if you revoke Accessibility, lock the Mac, or resize/close the window.
 
-1. Open BlueTap. If it shows **Accessibility required**, select **Open Settings** and enable the running copy under Privacy & Security → Accessibility. The status refreshes while BlueTap is open.
-2. Select **Choose window** and pick one window. Keep its buttons visible. In Preview, choose any of **Send**, **Accept request**, **Allow**, **Yes** and **Approve**. **Other blue** also looks for named buttons exposed by the app through Accessibility.
-3. Select **Start watching**. BlueTap shows the next matching label and its position as percentages from the top left of the window. Verify the request in the app. Use the **Press** button or Control–Option–Command–Return if the shortcut appears. The shortcut works with the target app or BlueTap in front.
-4. Use **Stop**, the menu bar, or Control–Option–Command–S when available to end the stream. The watcher also stops if you revoke Accessibility, lock the Mac, or resize the window.
-
-This uses the same macOS window picker for native apps and browser windows. There are no app-specific integrations. Compatibility depends on a visible blue control with a supported Accessibility button action. Separate popups, links, inaccessible controls and non-blue buttons can be missed. BlueTap only examines the selected window. It does not record audio, save screenshots or send the window to a server.
+This uses the same macOS window picker for native apps, Electron apps, and browser windows. Compatibility depends on a visible blue control exposed with a supported Accessibility button action (`AXPress`). BlueTap only examines the selected window locally—it does not record audio, save screenshots, or send anything to a server.
 
 ## Try the five-step local test
 
-Select **Open practice window**, then **Choose window** and pick **BlueTap Practice** from this build. Leave all five labels enabled and select **Start practice**. The helper shows **Send**, waits 1.5 seconds, shows two copies of **Accept request**, then shows **Allow**, **Yes** and **Approve** in sequence. Expect **Practice complete** and exactly five presses. The helper only changes its own UI. Select **Try again** to repeat the sequence or **Stop** to end the session.
+Select **Open practice window**, then **Choose window** and pick **BlueTap Practice** from this build. Leave all five labels enabled and select **Start practice**. The helper shows **Send**, waits 1.5 seconds, shows two copies of **Accept request**, then shows **Allow**, **Yes** and **Approve** in sequence. Expect **Practice complete** and exactly five presses.
 
-To test individual confirmations, turn off **Run all practice steps automatically** before starting. If the automatic option is missing, close old copies of Practice and open the helper from this build.
+## Detection, multiple buttons, and queues
 
-## Detection and duplicate handling
+The app requests up to 24 frames per second. A worker matches system-font templates, uses on-device Vision OCR, and inspects blue button candidates through Accessibility (waking Chromium/Electron accessibility trees automatically). Earlier arrivals stay ahead of later ones; simultaneous matches are ordered top to bottom, then left to right.
 
-The app requests up to 24 frames per second. A worker matches system-font templates and uses on-device Vision for other button text. A newer frame supersedes older work. The first match stays ahead of later arrivals. Simultaneous matches are ordered top to bottom, then left to right. If the first button is covered or disabled, the next eligible match can be checked.
-
-A candidate must remain stable for 65 ms, with at least 125 ms between actions. After a press, other visible copies with the same label are held together. This avoids a double press when one request appears in a sidebar and a conversation. It can also skip distinct requests that share a label. A gap of at least 90 ms with the button gone, a verified change of action, or the destruction of a single previous control can allow the label to qualify again.
-
-Before acting, BlueTap checks the window, owner, position, visibility, enabled state, action support and name. A review is tied to the selected control. An uncertain response is held to avoid immediate retries. A press count reflects the Accessibility response, not whether an external service completed the requested operation.
+A candidate must remain stable for 65 ms, with at least 125 ms between actions. When mirrored copies of the same request appear together (such as a sidebar card and a chat card), BlueTap presses the first one and briefly holds the mirror so the app can dismiss both without double-clicking. If the pressed control is removed and another enabled blue button remains after 0.70 s—or if an app swaps the next queued request into the same button slot after 1.25 s—BlueTap automatically continues pressing until the queue is cleared.
 
 ## Accessibility and builds
 

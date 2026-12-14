@@ -1,23 +1,34 @@
-/// All enabled labels can be reviewed. Only the bundled practice window
-/// runs its own sequence automatically.
+/// All enabled labels can be pressed automatically or reviewed manually.
 struct ButtonSelection {
     var send = true
     var accept = true
     var allow = true
     var yes = true
     var approve = true
-    var other = false
+    var other = true
+
+    private static let excludedOther: Set<String> = [
+        "cancel", "decline", "deny", "reject", "no", "stop", "close", "dismiss",
+        "disallow", "disapprove", "delete", "remove", "block", "report",
+        "don't send", "don’t send", "do not send",
+        "don't allow", "don’t allow", "do not allow",
+        "don't accept", "don’t accept", "do not accept",
+        "don't approve", "don’t approve", "do not approve",
+        "not now", "never", "skip", "ignore", "back"
+    ]
 
     var hasAny: Bool { send || accept || allow || yes || approve || other }
 
     func includes(_ label: String) -> Bool {
-        switch Self.canonical(label) {
+        let trimmed = label.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        guard !trimmed.isEmpty else { return false }
+        switch Self.canonical(trimmed) {
         case "Send": return send
         case "Accept request": return accept
         case "Allow": return allow
         case "Yes": return yes
         case "Approve": return approve
-        default: return other && !label.isEmpty
+        default: return other && !Self.excludedOther.contains(trimmed.lowercased())
         }
     }
 

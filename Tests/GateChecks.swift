@@ -14,16 +14,19 @@ struct GateChecks {
                                     bounds: CGRect(x: 50, y: 50, width: 568, height: 512)) == nil)
         let allow = ButtonHit(label: "Allow", rect: send.rect)
         var selection = ButtonSelection()
-        precondition(selection.includes("Allow") && selection.includes("Send"))
-        selection = ButtonSelection(send: false, accept: false, allow: true, yes: false, approve: false)
+        precondition(selection.other && selection.includes("Allow") && selection.includes("Send") && selection.includes("Allow once"))
+        precondition(!selection.includes("Don’t allow") && !selection.includes("Cancel") && !selection.includes("Decline"))
+        selection = ButtonSelection(send: false, accept: false, allow: true, yes: false, approve: false, other: false)
         precondition(selection.hasAny && selection.includes("Allow") && !selection.includes("Send"))
         precondition(!selection.includes("Accept request") && !selection.includes("Allow once"))
         precondition(ButtonSelection.canonical("ALLOW") == "Allow" && ButtonSelection.canonical("Don’t allow") == nil)
         precondition(!selection.includes("Yes") && !selection.includes("Approve"))
         selection.other = true
         precondition(!selection.includes("YES") && selection.includes("Next") && !selection.includes(""))
+        precondition(!selection.includes("Don't accept") && !selection.includes("Stop"))
         precondition(ButtonSelection.canonical("APPROVE") == "Approve" && ButtonSelection.canonical("Yes") == "Yes")
         multiple()
+        queuedAndMirroredAutoPress()
         simultaneousLabels()
         var gate = ClickGate()
         precondition(gate.observe([send, allow], at: 0) == .settling)
@@ -106,6 +109,34 @@ struct GateChecks {
         var fromPreview = ClickGate(order: order)
         precondition(fromPreview.observe([yes, side, left], at: 0) == .settling)
         precondition(fromPreview.candidate?.label == "Approve")
+    }
+
+    static func queuedAndMirroredAutoPress() {
+        let side = ButtonHit(label: "Accept request", rect: CGRect(x: 1093, y: 727, width: 134, height: 33))
+        let chat = ButtonHit(label: side.label, rect: CGRect(x: 353, y: 1179, width: 135, height: 32))
+        // Mirrored copy: holds briefly so a true mirror can disappear, then
+        // releases after mirrorGrace if the pressed control was destroyed and a copy remains.
+        var mirrorGate = ClickGate(mirrorGrace: 0.70, repressInterval: 1.25)
+        precondition(mirrorGate.observe([chat, side], at: 0) == .settling)
+        precondition(mirrorGate.observe([chat, side], at: 0.08) == .ready)
+        mirrorGate.didPress(side, at: 0.08)
+        mirrorGate.previousControlDestroyed()
+        precondition(mirrorGate.observe([chat], at: 0.30) == .held)
+        precondition(mirrorGate.observe([chat], at: 0.77) == .held)
+        precondition(mirrorGate.observe([chat], at: 0.79) == .settling)
+        precondition(mirrorGate.observe([chat], at: 0.87) == .ready)
+        precondition(mirrorGate.candidate?.rect == chat.rect)
+
+        // Persistent / reused DOM button in a queue: re-presses after repressInterval.
+        var queueGate = ClickGate(mirrorGrace: 0.70, repressInterval: 1.25)
+        precondition(queueGate.observe([side], at: 0) == .settling)
+        precondition(queueGate.observe([side], at: 0.08) == .ready)
+        queueGate.didPress(side, at: 0.08)
+        precondition(queueGate.observe([side], at: 1.00) == .held)
+        precondition(queueGate.observe([side], at: 1.32) == .held)
+        precondition(queueGate.observe([side], at: 1.34) == .settling)
+        precondition(queueGate.observe([side], at: 1.42) == .ready)
+        print("Passed mirrored-grace and queued-button auto-press checks.")
     }
 
     // All five controls stay in place while new observations arrive in
