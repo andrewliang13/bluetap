@@ -53,11 +53,12 @@ private final class PracticeSimulation: NSObject, NSApplicationDelegate {
         Trial("Allow", ["Allow"], ["Allow"], 0.24),
         Trial("Same place", ["Send"], ["Send"]),
         Trial("Allow again", ["Allow"], ["Allow"]),
-        Trial("Allow decoys", ["Don’t Allow", "Allow once", "Disallow"], [], 0.16),
+        Trial("Allow decoys", ["Don’t Allow", "Allow access", "Disallow"], [], 0.16),
         Trial("Multiple", ["Send", "Allow"], ["Send", "Allow"]),
         Trial("Yes", ["Yes"], ["Yes"], 0.17),
         Trial("Approve", ["Approve"], ["Approve"], 0.17),
-        Trial("Negatives", ["Yesterday", "Disapprove", "Approve all"], [], 0.16)
+        Trial("Negatives", ["Yesterday", "Disapprove", "Approve all"], [], 0.16),
+        Trial("Allow once", ["Allow once"], ["Allow"], 0.20)
     ]
     private let bounds = CGRect(x: 0, y: 0, width: 560, height: 192)
     private var sheet: NSWindow!
@@ -160,7 +161,8 @@ private final class PracticeSimulation: NSObject, NSApplicationDelegate {
             guard trial.expectsPress, attempted == nil, let hit = gate.candidate, hit.label == trial.chosen,
                   let point = Mapping.center(of: hit.rect, pixels: size, bounds: bounds),
                   let button = buttons.first(where: { $0.frame.contains(CGPoint(x: point.x, y: bounds.height - point.y)) }),
-                  button.blue, button.title == hit.label, button === buttons.first(where: { $0.blue && $0.title == hit.label }) else {
+                  button.blue, ButtonSelection.same(button.title, hit.label),
+                  button === buttons.first(where: { $0.blue && ButtonSelection.same($0.title, hit.label) }) else {
                 issues.append("\(trial.name) duplicate or wrong target")
                 advance()
                 return
@@ -203,7 +205,8 @@ private final class PracticeSimulation: NSObject, NSApplicationDelegate {
     @objc private func received(_ sender: FixtureButton) {
         calls.append(sender.title)
         guard index < trials.count, attempted != nil, callback == nil,
-              buttons.contains(where: { $0 === sender }), sender.blue, trials[index].chosen == sender.title else {
+              buttons.contains(where: { $0 === sender }), sender.blue,
+              trials[index].chosen.map({ ButtonSelection.same($0, sender.title) }) == true else {
             issues.append("Unexpected callback")
             return
         }
@@ -219,7 +222,9 @@ private final class PracticeSimulation: NSObject, NSApplicationDelegate {
 
     private func finish() {
         let expected = trials.compactMap(\.chosen)
-        if calls != expected || attempts != expected.count { issues.append("Unexpected callback sequence: \(calls)") }
+        if calls.map({ ButtonSelection.canonical($0) ?? $0 }) != expected || attempts != expected.count {
+            issues.append("Unexpected callback sequence: \(calls)")
+        }
         if cursorChanges != 0 { issues.append("Cursor location changed during \(cursorChanges) action(s)") }
         var lines = [
             "\(issues.isEmpty ? "PASS" : "FAIL")   \(calls.count)/\(expected.count) callbacks   \(attempts) presses   \(cursorChanges) cursor changes",

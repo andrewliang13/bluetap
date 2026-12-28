@@ -27,6 +27,8 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
     @Published private(set) var review: Review?
     private var skipped: [(hit: ButtonHit, until: TimeInterval)] = []
     private var inspected: [(rect: CGRect, label: String?, until: TimeInterval)] = []
+    private var axHits: [ButtonHit] = []
+    private var axScanAt: TimeInterval = 0
     private var previewOrder = ButtonOrder()
     private(set) var practiceSelected = false
     @Published var autoClick = true
@@ -151,7 +153,7 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
         active = true
         checkBoundsAt = 0
         setTimer()
-        note = automatic ? "Auto-clicking blue buttons…" : "Watching for a matching button."
+        note = automatic ? "Auto-clicking matching buttons…" : "Watching for a matching button."
         changed?()
     }
     func stop(_ message: String = "Stopped. Choose a window to start again.") {
@@ -164,6 +166,8 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
         review = nil
         skipped = []
         inspected = []
+        axHits = []
+        axScanAt = 0
         practiceSelected = false
         previewOrder = ButtonOrder()
         target = nil
@@ -207,6 +211,7 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
                 return
             }
             self.practiceSelected = WindowPress.isPractice(target.pid)
+            if !self.practiceSelected { WindowPress.prepare(target.pid) }
             self.target = target
             self.count = 0
             self.last = ""
@@ -275,11 +280,15 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
         review = nil
         inspected = []
         skipped = []
+        axHits = []
+        axScanAt = 0
         gate.interrupt()
     }
 
-    /// Inspect blue candidate regions through Accessibility so both icon+text
-    /// buttons and app-specific blue button labels can be matched accurately.
+    /// Inspect candidate regions through Accessibility so both icon+text
+    /// buttons and app-specific labels can be matched accurately. Also collect
+    /// named Accessibility buttons so white “Allow once” controls are found
+    /// even when they are not blue.
     private func matches(_ scan: FrameScanner.Scan, target: TargetWindow, bounds: CGRect) -> [ButtonHit] {
         var hits = scan.hits.filter { buttons.includes($0.label) }
         guard !practiceSelected, permission else { return hits }
@@ -300,7 +309,18 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
         }
         for item in inspected {
             if let name = item.label, buttons.includes(name) {
-                hits.append(ButtonHit(label: name, rect: item.rect))
+                let label = ButtonSelection.canonical(name) ?? ButtonSelection.cleaned(name)
+                hits.append(ButtonHit(label: label, rect: item.rect, pressX: 0.38))
+            }
+        }
+        if time >= axScanAt {
+            axScanAt = time + 0.18
+            axHits = WindowPress.visibleButtons(windowID: target.id, pid: target.pid, bounds: bounds,
+                                                pixels: scan.size, selection: buttons)
+        }
+        for hit in axHits where buttons.includes(hit.label) {
+            if !hits.contains(where: { $0.label == hit.label && ($0.matches(hit) || $0.rect.intersects(hit.rect)) }) {
+                hits.append(hit)
             }
         }
         return hits
@@ -313,7 +333,7 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
         if !active {
             if let first = previewOrder.update(hits).first {
                 update("Preview · “\(first.label)”" + (hits.count > 1 ? " first of \(hits.count) matches." : ""))
-            } else { update("Preview only. Waiting for a blue button.") }
+            } else { update("Preview only. Waiting for a matching button.") }
             return
         }
         let time = now
@@ -327,7 +347,7 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
             retryTime = 0
         }
         switch decision {
-        case .none: update(automatic ? "Auto-clicking blue buttons…" : "Watching for a matching button.")
+        case .none: update(automatic ? "Auto-clicking matching buttons…" : "Watching for a matching button.")
         case .settling:
             if let hit = gate.candidate { update("Checking “\(hit.label)”…") }
         case .held:
@@ -344,7 +364,7 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
             }
         case .ready:
             guard let hit = gate.candidate,
-                  let point = Mapping.center(of: hit.rect, pixels: scan.size, bounds: bounds) else { return }
+                  let point = Mapping.press(of: hit, pixels: scan.size, bounds: bounds) else { return }
             if let review, !review.hit.matches(hit) { self.review = nil }
             guard time >= retryTime, access.refresh() else { return }
             let result = WindowPress.attempt(windowID: target.id, pid: target.pid, bounds: bounds,

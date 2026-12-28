@@ -1,3 +1,5 @@
+import Foundation
+
 /// All enabled labels can be pressed automatically or reviewed manually.
 struct ButtonSelection {
     var send = true
@@ -17,10 +19,12 @@ struct ButtonSelection {
         "not now", "never", "skip", "ignore", "back"
     ]
 
+    private static let trailingJunk = CharacterSet(charactersIn: "⌄˅∨▾▼﹀˄▲")
+
     var hasAny: Bool { send || accept || allow || yes || approve || other }
 
     func includes(_ label: String) -> Bool {
-        let trimmed = label.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let trimmed = Self.cleaned(label)
         guard !trimmed.isEmpty else { return false }
         switch Self.canonical(trimmed) {
         case "Send": return send
@@ -32,14 +36,43 @@ struct ButtonSelection {
         }
     }
 
+    static func cleaned(_ title: String) -> String {
+        var text = title.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        while let last = text.unicodeScalars.last, trailingJunk.contains(last) {
+            text.removeLast()
+            text = text.trimmingCharacters(in: .whitespaces)
+        }
+        return text
+    }
+
     static func canonical(_ title: String) -> String? {
+        let text = cleaned(title)
+        if let label = exact(text) { return label }
+        let parts = text.split(separator: " ")
+        guard parts.count >= 2, isChevronToken(String(parts.last!)) else { return nil }
+        return exact(parts.dropLast().joined(separator: " "))
+    }
+
+    private static func exact(_ title: String) -> String? {
         switch title.lowercased() {
         case "send": return "Send"
         case "accept request": return "Accept request"
-        case "allow": return "Allow"
+        case "allow", "allow once", "always allow": return "Allow"
         case "yes": return "Yes"
         case "approve": return "Approve"
         default: return nil
         }
+    }
+
+    private static func isChevronToken(_ token: String) -> Bool {
+        let value = token.lowercased()
+        return value == "v" || trailingJunk.contains(value.unicodeScalars.first!) && value.count == 1
+    }
+
+    static func same(_ a: String, _ b: String) -> Bool {
+        if a.caseInsensitiveCompare(b) == .orderedSame { return true }
+        let left = canonical(a) ?? cleaned(a)
+        let right = canonical(b) ?? cleaned(b)
+        return left.caseInsensitiveCompare(right) == .orderedSame
     }
 }

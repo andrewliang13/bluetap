@@ -47,8 +47,8 @@ enum VisionChecks {
         Tile(title: "Allow", color: .darkGray),
         Tile(title: "Don’t Allow", width: 144),
         Tile(title: "Don't allow", width: 144),
-        Tile(title: "Allow once", width: 144),
-        Tile(title: "Always allow", width: 144),
+        Tile(title: "Allow once", width: 144, expected: "Allow"),
+        Tile(title: "Always allow", width: 144, expected: "Allow"),
         Tile(title: "Allow access", width: 144),
         Tile(title: "Disallow"),
         Tile(title: "Allow?"),
@@ -187,7 +187,48 @@ enum VisionChecks {
             }
         }
         print(try transitions())
+        print(try lightAllowOnce())
         print("\(failures) failures")
         if failures > 0 { exit(1) }
+    }
+
+    /// Grok Bot-style permission cards use white “Allow once” pills on a dark field.
+    static func lightAllowOnce() throws -> String {
+        let width = 420, height = 160
+        let context = CGContext(data: nil, width: width * 2, height: height * 2, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.scaleBy(x: 2, y: 2)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        NSColor(white: 0.12, alpha: 1).setFill()
+        CGRect(x: 0, y: 0, width: width, height: height).fill()
+        func pill(_ title: String, x: CGFloat, fill: NSColor, text: NSColor, width: CGFloat) {
+            let rect = CGRect(x: x, y: 64, width: width, height: 32)
+            fill.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 16, yRadius: 16).fill()
+            let style: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13.5), .foregroundColor: text]
+            let size = (title as NSString).size(withAttributes: style)
+            (title as NSString).draw(at: CGPoint(x: rect.midX - size.width/2 - (title == "Allow once" ? 8 : 0),
+                                                 y: rect.midY - size.height/2), withAttributes: style)
+            if title == "Allow once" {
+                let chevron = NSBezierPath()
+                chevron.move(to: CGPoint(x: rect.maxX - 22, y: rect.midY + 3))
+                chevron.line(to: CGPoint(x: rect.maxX - 16, y: rect.midY - 3))
+                chevron.line(to: CGPoint(x: rect.maxX - 10, y: rect.midY + 3))
+                text.setStroke()
+                chevron.lineWidth = 1.4
+                chevron.stroke()
+            }
+        }
+        pill("Deny", x: 36, fill: NSColor(white: 0.22, alpha: 1), text: .white, width: 72)
+        pill("Allow once", x: 120, fill: .white, text: .black, width: 128)
+        NSGraphicsContext.restoreGraphicsState()
+        let image = context.makeImage()!
+        let hits = try ButtonVision.find(in: image)
+        precondition(hits.map(\.label) == ["Allow"], "Light Allow once was not recognized: \(hits)")
+        precondition(hits[0].pressX < 0.5)
+        precondition(hits[0].rect.midX > 200)
+        return "Light Allow once on a dark Grok-style card recognized; Deny ignored."
     }
 }

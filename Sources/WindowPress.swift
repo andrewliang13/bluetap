@@ -57,7 +57,34 @@ enum WindowPress {
         case confirm(AXUIElement, shortcut: Bool)
     }
 
-    /// A nil label is valid only for inspecting a named blue control.
+    static func prepare(_ pid: pid_t) {
+        guard pid > 0 else { return }
+        if awakenedPIDs.contains(pid) { return }
+        if awakenedPIDs.count > 32 { awakenedPIDs.removeAll() }
+        awakenedPIDs.insert(pid)
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        // Wake Chromium/Electron apps that build their accessibility tree lazily.
+        AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    }
+
+    /// Buttons whose Accessibility names match the current selection, regardless of color.
+    static func visibleButtons(windowID: CGWindowID, pid: pid_t, bounds: CGRect,
+                               pixels: CGSize, selection: ButtonSelection) -> [ButtonHit] {
+        guard Thread.isMainThread, pid > 0, pid != getpid(), AXIsProcessTrusted(),
+              pixels.width > 0, pixels.height > 0, bounds.width > 0, bounds.height > 0 else { return [] }
+        prepare(pid)
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        let root = matchingWindow(app, bounds: bounds) ?? app
+        var hits: [ButtonHit] = []
+        var visited = 0
+        walk(root, depth: 0, visited: &visited, bounds: bounds, pixels: pixels,
+             selection: selection, hits: &hits)
+        return hits
+    }
+
+    /// A nil label is valid only for inspecting a named control.
     static func attempt(windowID: CGWindowID, pid: pid_t, bounds: CGRect, point: CGPoint,
                         label: String?, intent: Intent) -> PressResult {
         guard Thread.isMainThread, pid > 0, pid != getpid(), bounds.contains(point) else {
@@ -104,14 +131,9 @@ enum WindowPress {
             return true
         }
         guard stillVisible() else { return .blocked("Keep the selected button visible") }
+        prepare(pid)
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
-        if !awakenedPIDs.contains(pid) {
-            if awakenedPIDs.count > 32 { awakenedPIDs.removeAll() }
-            awakenedPIDs.insert(pid)
-            // Wake Chromium/Electron apps that build their accessibility tree lazily.
-            AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        }
         func hitTest() -> AXUIElement? {
             var result: AXUIElement?
             guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &result) == .success,
@@ -151,8 +173,8 @@ enum WindowPress {
                     func add(_ raw: String?) {
                         guard let raw, !raw.isEmpty, raw.count <= 64,
                               !raw.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return }
-                        let normalized = ButtonSelection.canonical(raw) ?? raw
-                        if !names.contains(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
+                        let normalized = ButtonSelection.canonical(raw) ?? ButtonSelection.cleaned(raw)
+                        if !names.contains(where: { ButtonSelection.same($0, normalized) }) {
                             names.append(normalized)
                         }
                     }
@@ -166,7 +188,7 @@ enum WindowPress {
                     let names = readNames()
                     if let expected = label {
                         if names.isEmpty { return expected }
-                        if names.contains(where: { $0.caseInsensitiveCompare(expected) == .orderedSame }) {
+                        if names.contains(where: { ButtonSelection.same($0, expected) }) {
                             return expected
                         }
                         return nil
@@ -212,6 +234,72 @@ enum WindowPress {
         // AXPress is the only input path. Never post, warp, or restore the
         // pointer, even for a canvas which only looks like a button.
         return .blocked("No accessible button here. Cursor-free clicking requires a button exposed by the app.")
+    }
+
+    private static func matchingWindow(_ app: AXUIElement, bounds: CGRect) -> AXUIElement? {
+        guard let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
+        var best: (AXUIElement, CGFloat)?
+        for window in windows {
+            AXUIElementSetMessagingTimeout(window, 0.12)
+            guard let frame = frame(of: window) else { continue }
+            let delta = abs(frame.minX - bounds.minX) + abs(frame.minY - bounds.minY)
+                + abs(frame.width - bounds.width) + abs(frame.height - bounds.height)
+            if delta <= 8, best == nil || delta < best!.1 { best = (window, delta) }
+        }
+        return best?.0
+    }
+
+    private static func walk(_ element: AXUIElement, depth: Int, visited: inout Int, bounds: CGRect,
+                             pixels: CGSize, selection: ButtonSelection, hits: inout [ButtonHit]) {
+        guard depth < 28, visited < 500, hits.count < 24 else { return }
+        visited += 1
+        AXUIElementSetMessagingTimeout(element, 0.08)
+        let role = attribute(element, kAXRoleAttribute) as? String
+        if role == kAXButtonRole || role == "AXMenuButton" || role == "AXPopUpButton" {
+            if attribute(element, kAXEnabledAttribute) as? Bool != false,
+               let name = controlName(element), selection.includes(name),
+               let frame = frame(of: element), bounds.intersects(frame),
+               frame.width >= 16, frame.height >= 12, frame.width <= bounds.width, frame.height <= 80 {
+                let rect = CGRect(x: (frame.minX - bounds.minX) * pixels.width / bounds.width,
+                                  y: (frame.minY - bounds.minY) * pixels.height / bounds.height,
+                                  width: frame.width * pixels.width / bounds.width,
+                                  height: frame.height * pixels.height / bounds.height)
+                if CGRect(origin: .zero, size: pixels).insetBy(dx: -2, dy: -2).contains(rect) {
+                    let label = ButtonSelection.canonical(name) ?? ButtonSelection.cleaned(name)
+                    if !hits.contains(where: { $0.label == label && $0.matches(ButtonHit(label: label, rect: rect)) }) {
+                        hits.append(ButtonHit(label: label, rect: rect, pressX: 0.38))
+                    }
+                }
+            }
+        }
+        guard let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] else { return }
+        for child in children {
+            walk(child, depth: depth + 1, visited: &visited, bounds: bounds, pixels: pixels,
+                 selection: selection, hits: &hits)
+        }
+    }
+
+    private static func controlName(_ element: AXUIElement) -> String? {
+        if let text = firstText(element, [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute]) {
+            return text
+        }
+        return descendantText(of: element)
+    }
+
+    private static func frame(of element: AXUIElement) -> CGRect? {
+        var positionValue: CFTypeRef?
+        var sizeValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionValue) == .success,
+              AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeValue) == .success,
+              let positionValue, let sizeValue,
+              CFGetTypeID(positionValue) == AXValueGetTypeID(),
+              CFGetTypeID(sizeValue) == AXValueGetTypeID() else { return nil }
+        var origin = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(positionValue as! AXValue, .cgPoint, &origin),
+              AXValueGetValue(sizeValue as! AXValue, .cgSize, &size),
+              size.width > 0, size.height > 0 else { return nil }
+        return CGRect(origin: origin, size: size)
     }
 
     private static func descendantText(of root: AXUIElement) -> String? {

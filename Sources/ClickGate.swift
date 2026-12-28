@@ -2,6 +2,12 @@ import Foundation
 import CoreGraphics
 
 extension ButtonHit {
+    /// Image-pixel point used for the Accessibility hit test. Split buttons
+    /// such as “Allow once” keep the point on the label, left of a chevron.
+    var pressPoint: CGPoint {
+        CGPoint(x: rect.minX + rect.width * pressX, y: rect.midY)
+    }
+
     func matches(_ other: ButtonHit) -> Bool {
         label == other.label &&
         abs(rect.midX - other.rect.midX) <= 3 && abs(rect.midY - other.rect.midY) <= 3 &&
@@ -141,5 +147,14 @@ enum Mapping {
               rect.width > 0, rect.height > 0, CGRect(origin: .zero, size: pixels).contains(rect) else { return nil }
         return CGPoint(x: bounds.minX + rect.midX * bounds.width / pixels.width,
                        y: bounds.minY + rect.midY * bounds.height / pixels.height)
+    }
+
+    static func press(of hit: ButtonHit, pixels: CGSize, bounds: CGRect) -> CGPoint? {
+        guard pixels.width > 0, pixels.height > 0, bounds.width > 0, bounds.height > 0,
+              hit.rect.width > 0, hit.rect.height > 0,
+              CGRect(origin: .zero, size: pixels).contains(hit.rect) else { return nil }
+        let point = hit.pressPoint
+        return CGPoint(x: bounds.minX + point.x * bounds.width / pixels.width,
+                       y: bounds.minY + point.y * bounds.height / pixels.height)
     }
 }

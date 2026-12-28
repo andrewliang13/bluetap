@@ -79,7 +79,7 @@ struct ControlView: View {
 
             VStack(alignment: .leading, spacing: 7) {
                 HStack {
-                    section("Blue buttons to click")
+                    section("Buttons to click")
                     Spacer()
                     Label("Cursor stays put", systemImage: "cursorarrow")
                         .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
@@ -97,8 +97,8 @@ struct ControlView: View {
                     Divider().padding(.horizontal, 12)
                     HStack(spacing: 0) {
                         choice("Send", enabled: $watcher.buttons.send)
-                        choice("Other blue", enabled: $watcher.buttons.other)
-                            .help("Automatically include other positive named blue buttons that pop up.")
+                        choice("Other", enabled: $watcher.buttons.other)
+                            .help("Automatically include other positive named buttons that pop up, including Allow once.")
                             .disabled(watcher.practiceSelected)
                     }
                 }
@@ -108,7 +108,7 @@ struct ControlView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Toggle("Auto-press blue buttons automatically", isOn: $watcher.autoClick)
+                Toggle("Auto-press matching buttons automatically", isOn: $watcher.autoClick)
                     .toggleStyle(.checkbox).font(.system(size: 12, weight: .medium))
                     .disabled(watcher.active)
                 if watcher.autoClick && !watcher.practiceSelected {
@@ -249,7 +249,7 @@ struct ControlView: View {
         if watcher.automatic {
             return watcher.practiceSelected
                 ? "Practice presses local sample buttons automatically."
-                : "Automatically presses matching blue buttons without moving your cursor."
+                : "Automatically presses matching buttons, including Allow once, without moving your cursor."
         }
         return "Manual review mode. Turn on Auto-press above to click automatically."
     }

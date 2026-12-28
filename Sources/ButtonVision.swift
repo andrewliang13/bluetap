@@ -8,6 +8,9 @@ struct ButtonHit {
     let label: String
     /// Full button bounds in image pixels, with the origin at the top left.
     let rect: CGRect
+    /// Horizontal press location as a fraction of `rect.width`. Defaults to
+    /// the center; split buttons shift left so a trailing chevron is missed.
+    var pressX: CGFloat = 0.5
 }
 
 enum ButtonVision {
@@ -24,7 +27,7 @@ enum ButtonVision {
             let expires: TimeInterval
         }
         fileprivate var entries: [Entry] = []
-        /// All button-shaped blue regions, even if the label was unreadable.
+        /// All button-shaped regions, even if the label was unreadable.
         fileprivate(set) var candidates: [CGRect] = []
     }
 
@@ -67,29 +70,46 @@ enum ButtonVision {
                         rowBytes: CVPixelBufferGetBytesPerRow(buffer), cache: cache)
     }
 
+    private enum Fill { case blue, light }
+
     private static func scan(_ pixels: UnsafePointer<UInt8>, width: Int, height: Int,
                              rowBytes: Int, cache: Cache) throws -> [ButtonHit] {
+        var candidates: [CGRect] = []
+        collect(pixels, width: width, height: height, rowBytes: rowBytes, fill: .blue, into: &candidates)
+        collect(pixels, width: width, height: height, rowBytes: rowBytes, fill: .light, into: &candidates)
+
+        cache.candidates = candidates
+        var hits: [ButtonHit] = []
+        var visionAvailable = true
+        for rect in candidates {
+            let light = isLight(rect, pixels: pixels, rowBytes: rowBytes)
+            if let label = try recognize(in: rect, pixels: pixels, rowBytes: rowBytes, cache: cache,
+                                         light: light, visionAvailable: &visionAvailable) {
+                hits.append(ButtonHit(label: label, rect: rect, pressX: light ? 0.38 : 0.5))
+            }
+        }
+        return hits
+    }
+
+    private static func collect(_ pixels: UnsafePointer<UInt8>, width: Int, height: Int,
+                                rowBytes: Int, fill: Fill, into candidates: inout [CGRect]) {
         // A one-pixel empty border allows a four-way fill with no row wrapping.
         let stride = width + 2
-        var blue = [UInt8](repeating: 0, count: stride * (height + 2))
+        var mask = [UInt8](repeating: 0, count: stride * (height + 2))
         for row in 0..<height {
             let start = (row + 1) * stride + 1
             var bgra = pixels + row * rowBytes
             for column in 0..<width {
-                let r = Int(bgra[2]), g = Int(bgra[1]), b = Int(bgra[0])
-                if b >= 150, r <= 100, g <= 178, g - r >= 15, b - g >= 34, b - r >= 95, bgra[3] >= 230 {
-                    blue[start + column] = 1
-                }
+                if matches(bgra, fill: fill) { mask[start + column] = 1 }
                 bgra += 4
             }
         }
 
         var queue = [Int]()
-        var candidates: [CGRect] = []
-        for seed in blue.indices where blue[seed] != 0 {
+        for seed in mask.indices where mask[seed] != 0 {
             queue.removeAll(keepingCapacity: true)
             queue.append(seed)
-            blue[seed] = 0
+            mask[seed] = 0
             var count = 0, head = 0, x0 = width, x1 = 0, y0 = height, y1 = 0
             while head < queue.count {
                 let i = queue[head]
@@ -98,62 +118,115 @@ enum ButtonVision {
                 let x = i % stride - 1, y = i / stride - 1
                 x0 = min(x0, x); x1 = max(x1, x)
                 y0 = min(y0, y); y1 = max(y1, y)
-                if blue[i-1] != 0 { blue[i-1] = 0; queue.append(i-1) }
-                if blue[i+1] != 0 { blue[i+1] = 0; queue.append(i+1) }
-                if blue[i-stride] != 0 { blue[i-stride] = 0; queue.append(i-stride) }
-                if blue[i+stride] != 0 { blue[i+stride] = 0; queue.append(i+stride) }
-                // Bound memory when a large photo or wallpaper is mostly blue.
+                if mask[i-1] != 0 { mask[i-1] = 0; queue.append(i-1) }
+                if mask[i+1] != 0 { mask[i+1] = 0; queue.append(i+1) }
+                if mask[i-stride] != 0 { mask[i-stride] = 0; queue.append(i-stride) }
+                if mask[i+stride] != 0 { mask[i+stride] = 0; queue.append(i+stride) }
+                // Bound memory when a large photo or wallpaper is mostly one color.
                 if head >= 65536 { queue.removeFirst(head); head = 0 }
             }
             let w = x1 - x0 + 1, h = y1 - y0 + 1
             guard h >= 14, h <= 300, w >= 32, w * 10 >= h * 13, w <= h * 14,
                   count >= 3 * w * h / 5, x0 > 0, y0 > 0, x1 < width-1, y1 < height-1 else { continue }
-            candidates.append(CGRect(x: x0, y: y0, width: w, height: h))
+            let rect = CGRect(x: x0, y: y0, width: w, height: h)
+            if fill == .light && !darkerSurround(rect, pixels: pixels, rowBytes: rowBytes,
+                                                 width: width, height: height) { continue }
+            if candidates.contains(where: { $0.intersects(rect) }) { continue }
+            candidates.append(rect)
         }
+    }
 
-        cache.candidates = candidates
-        var hits: [ButtonHit] = []
-        var visionAvailable = true
-        for rect in candidates {
-            if let label = try recognize(in: rect, pixels: pixels, rowBytes: rowBytes, cache: cache,
-                                         visionAvailable: &visionAvailable) {
-                hits.append(ButtonHit(label: label, rect: rect))
-            }
+    private static func matches(_ bgra: UnsafePointer<UInt8>, fill: Fill) -> Bool {
+        let r = Int(bgra[2]), g = Int(bgra[1]), b = Int(bgra[0])
+        guard bgra[3] >= 230 else { return false }
+        switch fill {
+        case .blue:
+            return b >= 150 && r <= 100 && g <= 178 && g - r >= 15 && b - g >= 34 && b - r >= 95
+        case .light:
+            return r >= 210 && g >= 210 && b >= 210 && abs(r - g) <= 18 && abs(g - b) <= 18
         }
-        return hits
+    }
+
+    private static func isLight(_ rect: CGRect, pixels: UnsafePointer<UInt8>, rowBytes: Int) -> Bool {
+        let x = Int(rect.minX) + 2, y = Int(rect.midY)
+        let bgra = pixels + y * rowBytes + x * 4
+        return Int(bgra[2]) >= 200 && Int(bgra[1]) >= 200 && Int(bgra[0]) >= 200
+    }
+
+    /// Light pills must sit on a darker field so a white window is not treated
+    /// as one giant button.
+    private static func darkerSurround(_ rect: CGRect, pixels: UnsafePointer<UInt8>, rowBytes: Int,
+                                       width: Int, height: Int) -> Bool {
+        let x0 = Int(rect.minX), y0 = Int(rect.minY), x1 = Int(rect.maxX) - 1, y1 = Int(rect.maxY) - 1
+        var dark = 0, total = 0
+        func sample(_ x: Int, _ y: Int) {
+            guard x >= 0, y >= 0, x < width, y < height else { return }
+            let bgra = pixels + y * rowBytes + x * 4
+            let lum = (Int(bgra[2]) + Int(bgra[1]) + Int(bgra[0])) / 3
+            total += 1
+            if lum <= 170 { dark += 1 }
+        }
+        for x in x0...x1 {
+            sample(x, y0 - 2); sample(x, y1 + 2)
+        }
+        for y in y0...y1 {
+            sample(x0 - 2, y); sample(x1 + 2, y)
+        }
+        return total >= 8 && dark * 2 >= total
     }
 
     private static func recognize(in rect: CGRect, pixels: UnsafePointer<UInt8>, rowBytes: Int,
-                                  cache: Cache, visionAvailable: inout Bool) throws -> String? {
+                                  cache: Cache, light: Bool, visionAvailable: inout Bool) throws -> String? {
         let w = Int(rect.width), h = Int(rect.height)
         let origin = pixels + Int(rect.minY) * rowBytes + Int(rect.minX) * 4
         var left = w, top = h, right = 0, bottom = 0, ink = 0
         let margin = max(1, h/10)
-        // Include the complete label, ignoring light window backgrounds outside rounded corners.
+        // Include the complete label, ignoring contrasting window backgrounds outside rounded corners.
         var text = [UInt8](repeating: 255, count: w*h)
+        let outside = light ? backgroundMask(origin, w: w, h: h, rowBytes: rowBytes) : []
         for y in margin..<(h - margin) {
             let row = origin + y * rowBytes
             var start = 0, end = w - 1
-            while start < end && row[start*4 + 2] > 100 { start += 1 }
-            while start < end && row[end*4 + 2] > 100 { end -= 1 }
+            if light {
+                while start < end && (outside[y*w + start] || luma(row + start*4) < 180) { start += 1 }
+                while start < end && (outside[y*w + end] || luma(row + end*4) < 180) { end -= 1 }
+            } else {
+                while start < end && row[start*4 + 2] > 100 { start += 1 }
+                while start < end && row[end*4 + 2] > 100 { end -= 1 }
+            }
             guard end > start + 2 else { continue }
             for x in (start+1)..<end {
                 let bgr = row + x*4
-                // Blue backgrounds have little red. The red channel retains glyph antialiasing.
-                let red = Int(bgr[2])
-                guard red > 70, bgr[1] > 90, bgr[0] > 145 else { continue }
-                text[y*w + x] = UInt8(clamping: 255 - (red - 70) * 255 / 155)
-                if red > 163, bgr[1] >= 170, bgr[0] >= 185 {
-                    left = min(x, left); right = max(x, right)
-                    top = min(top, y); bottom = max(y, bottom)
-                    ink += 1
+                if light {
+                    // Dark glyphs sit inside the light fill. Border-connected
+                    // dark pixels are the window showing through rounded corners.
+                    guard !outside[y*w + x] else { continue }
+                    let value = luma(bgr)
+                    guard value < 170 else { continue }
+                    text[y*w + x] = UInt8(clamping: value)
+                    if value < 90 {
+                        left = min(x, left); right = max(x, right)
+                        top = min(top, y); bottom = max(y, bottom)
+                        ink += 1
+                    }
+                } else {
+                    // Blue backgrounds have little red. The red channel retains glyph antialiasing.
+                    let red = Int(bgr[2])
+                    guard red > 70, bgr[1] > 90, bgr[0] > 145 else { continue }
+                    text[y*w + x] = UInt8(clamping: 255 - (red - 70) * 255 / 155)
+                    if red > 163, bgr[1] >= 170, bgr[0] >= 185 {
+                        left = min(x, left); right = max(x, right)
+                        top = min(top, y); bottom = max(y, bottom)
+                        ink += 1
+                    }
                 }
             }
         }
         let tw = right - left + 1, th = bottom - top + 1
+        let centered = light ? abs(left + right - w) <= w/3 : abs(left + right - w) <= w/4
         guard ink >= max(12, w*h/200), ink < w*h/3,
               th >= 6, th*6 >= h, th*4 <= 3*h, tw*10 >= 14*th, tw <= 11*th,
-              abs(left + right - w) <= w/4, abs(top + bottom - h) <= h/3 else { return nil }
+              centered, abs(top + bottom - h) <= h/3 else { return nil }
         // Only identical inputs to the recognizer qualify. Width and byte
         // count also fix the height. A same-sized replacement still gets read.
         let bounds = CGRect(x: left, y: top, width: tw, height: th)
@@ -209,12 +282,44 @@ enum ButtonVision {
         guard let lines = request.results, lines.count == 1,
               lines[0].boundingBox.width * CGFloat(w) >= CGFloat(tw) * 0.90,
               let best = lines[0].topCandidates(1).first, best.confidence >= 0.65 else { return nil }
-        let title = best.string.lowercased().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let title = ButtonSelection.cleaned(best.string)
         // Also validate total ink width so that a partial recognition of "Don't send" cannot pass.
         let aspect = Double(tw)/Double(th)
         guard let label = ButtonSelection.canonical(title) else { return nil }
-        let range = label == "Accept request" ? 4.5...10.8 : 1.4...5.8
+        let range: ClosedRange<Double>
+        switch label {
+        case "Accept request": range = 4.5...10.8
+        case "Allow": range = 1.4...11.0
+        default: range = 1.4...5.8
+        }
         return range.contains(aspect) ? label : nil
+    }
+
+    private static func luma(_ bgra: UnsafePointer<UInt8>) -> Int {
+        (Int(bgra[2]) + Int(bgra[1]) + Int(bgra[0])) / 3
+    }
+
+    /// Dark pixels connected to the crop border are outside the rounded pill.
+    private static func backgroundMask(_ origin: UnsafePointer<UInt8>, w: Int, h: Int, rowBytes: Int) -> [Bool] {
+        var outside = [Bool](repeating: false, count: w * h)
+        var queue = [Int]()
+        func enqueue(_ x: Int, _ y: Int) {
+            guard x >= 0, y >= 0, x < w, y < h else { return }
+            let i = y * w + x
+            guard !outside[i], luma(origin + y * rowBytes + x * 4) < 180 else { return }
+            outside[i] = true
+            queue.append(i)
+        }
+        for x in 0..<w { enqueue(x, 0); enqueue(x, h - 1) }
+        for y in 0..<h { enqueue(0, y); enqueue(w - 1, y) }
+        var head = 0
+        while head < queue.count {
+            let i = queue[head]
+            head += 1
+            let x = i % w, y = i / w
+            enqueue(x - 1, y); enqueue(x + 1, y); enqueue(x, y - 1); enqueue(x, y + 1)
+        }
+        return outside
     }
 
     // Compare the complete label rendered in the macOS system font. No
@@ -242,6 +347,8 @@ enum ButtonVision {
                   let storage = canvas.data else { return [] }
             let raster = storage.assumingMemoryBound(to: UInt8.self)
             for title in ["Send", "send", "SEND", "Allow", "allow", "ALLOW",
+                          "Allow once", "allow once", "ALLOW ONCE",
+                          "Always allow", "always allow",
                           "Yes", "yes", "YES", "Approve", "approve", "APPROVE",
                           "Accept request", "Accept Request", "accept request", "ACCEPT REQUEST"] {
                 guard let key = ButtonSelection.canonical(title) else { continue }
