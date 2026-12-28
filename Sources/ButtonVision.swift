@@ -279,10 +279,18 @@ enum ButtonVision {
             visionAvailable = false
             return fallback
         }
-        guard let lines = request.results, lines.count == 1,
-              lines[0].boundingBox.width * CGFloat(w) >= CGFloat(tw) * 0.90,
-              let best = lines[0].topCandidates(1).first, best.confidence >= 0.65 else { return nil }
-        let title = ButtonSelection.cleaned(best.string)
+        // Grok Bot's "Allow once" chevron is sometimes its own OCR line ("V").
+        guard let lines = request.results, (1...2).contains(lines.count) else { return nil }
+        let ordered = lines.sorted { $0.boundingBox.minX < $1.boundingBox.minX }
+        var parts: [String] = []
+        var union = CGRect.null
+        for line in ordered {
+            guard let best = line.topCandidates(1).first, best.confidence >= 0.65 else { return nil }
+            parts.append(best.string)
+            union = union.union(line.boundingBox)
+        }
+        guard union.width * CGFloat(w) >= CGFloat(tw) * 0.90 else { return nil }
+        let title = ButtonSelection.cleaned(parts.joined(separator: " "))
         // Also validate total ink width so that a partial recognition of "Don't send" cannot pass.
         let aspect = Double(tw)/Double(th)
         guard let label = ButtonSelection.canonical(title) else { return nil }

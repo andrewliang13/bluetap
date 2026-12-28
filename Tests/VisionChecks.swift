@@ -188,6 +188,7 @@ enum VisionChecks {
         }
         print(try transitions())
         print(try lightAllowOnce())
+        print(try grokAllowOnceCrop())
         print("\(failures) failures")
         if failures > 0 { exit(1) }
     }
@@ -230,5 +231,18 @@ enum VisionChecks {
         precondition(hits[0].pressX < 0.5)
         precondition(hits[0].rect.midX > 200)
         return "Light Allow once on a dark Grok-style card recognized; Deny ignored."
+    }
+
+    /// Real Grok Bot crop: Vision may read the trailing chevron as its own "V" line.
+    static func grokAllowOnceCrop() throws -> String {
+        let url = URL(fileURLWithPath: "Tests/Fixtures/grok-allow-once.jpg")
+        guard let image = NSImage(contentsOf: url),
+              let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            preconditionFailure("Missing Grok Allow once fixture at \(url.path)")
+        }
+        let hits = try ButtonVision.find(in: cg)
+        precondition(hits.map(\.label) == ["Allow"], "Grok Allow once crop was not recognized: \(hits)")
+        precondition(hits[0].pressX < 0.5)
+        return "Real Grok Allow once crop recognized; Deny ignored."
     }
 }
