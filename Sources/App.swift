@@ -32,19 +32,19 @@ private final class WatchKeys {
         let mods = UInt32(controlKey | optionKey | cmdKey)
         watcher.shortcut = RegisterEventHotKey(UInt32(kVK_ANSI_S), mods,
             EventHotKeyID(signature: 0x42544150, id: 1), GetApplicationEventTarget(), 0, &stopKey) == noErr
-        if !watcher.automatic {
+        if watcher.active && !watcher.automatic {
             watcher.confirmShortcut = RegisterEventHotKey(UInt32(kVK_Return), mods,
                 EventHotKeyID(signature: 0x42544150, id: 2), GetApplicationEventTarget(), 0, &confirmKey) == noErr
         }
     }
 
     private func receive(_ id: UInt32, down: Bool) {
-        guard let watcher, watcher.active else { return }
+        guard let watcher else { return }
         if id == 1 {
-            if down { DispatchQueue.main.async { watcher.stop() } }
+            if down { DispatchQueue.main.async { watcher.stopAll() } }
         } else if id == 2 {
             defer { held = down }
-            guard down, !held, let token = watcher.review?.id else { return }
+            guard watcher.active, down, !held, let token = watcher.review?.id else { return }
             DispatchQueue.main.async { watcher.confirm(token, shortcut: true) }
         }
     }
@@ -82,6 +82,7 @@ final class BlueTapApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         watcher = Watcher()
         watcher.changed = { [weak self] in self?.syncMenu() }
+        watcher.approver.changed = { [weak self] in self?.syncMenu() }
         watcher.show = { [weak self] in self?.show() }
         let top = NSMenu()
         let item = NSMenuItem()
@@ -120,7 +121,7 @@ final class BlueTapApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func windowWillClose(_ notification: Notification) { NSApp.terminate(nil) }
     func applicationWillTerminate(_ notification: Notification) { watcher?.shutDown() }
-    @objc private func stopNow() { watcher.stop() }
+    @objc private func stopNow() { watcher.stopAll() }
     @objc private func show() {
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
@@ -128,20 +129,22 @@ final class BlueTapApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func syncMenu() {
-        if watcher.active { keys.register(watcher) }
+        let approving = watcher.approver.active
+        if watcher.active || approving { keys.register(watcher) }
         else { keys.clear() }
-        guard watcher.target != nil else {
+        guard watcher.target != nil || approving else {
             if let tray { NSStatusBar.system.removeStatusItem(tray) }
             tray = nil
             return
         }
         if tray == nil { tray = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength) }
-        let active = watcher.active
+        let active = watcher.active || approving
+        let presses = approving ? watcher.approver.count : watcher.count
         let symbol = active ? "cursorarrow.click.2" : "viewfinder"
         tray?.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "BlueTap")
-        tray?.button?.toolTip = active ? (watcher.automatic ? "BlueTap is auto-clicking" : "BlueTap is watching") : "BlueTap preview"
+        tray?.button?.toolTip = active ? (approving || watcher.automatic ? "BlueTap is auto-clicking" : "BlueTap is watching") : "BlueTap preview"
         let menu = NSMenu()
-        let text = active ? "BlueTap · \(watcher.count) presses" : "BlueTap · Preview"
+        let text = active ? "BlueTap · \(presses) presses" : "BlueTap · Preview"
         menu.addItem(withTitle: text, action: nil, keyEquivalent: "")
         menu.addItem(withTitle: active ? "Stop watching" : "End preview",
                      action: #selector(stopNow), keyEquivalent: "").target = self

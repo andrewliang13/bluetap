@@ -76,12 +76,26 @@ enum WindowPress {
         prepare(pid)
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
-        let root = matchingWindow(app, bounds: bounds) ?? app
-        var hits: [ButtonHit] = []
-        var visited = 0
-        walk(root, depth: 0, visited: &visited, bounds: bounds, pixels: pixels,
-             selection: selection, hits: &hits)
-        return hits
+        guard let root = matchingWindow(app, bounds: bounds) else { return [] }
+        let (nodes, _) = AXTree.read(root)
+        let sx = pixels.width / bounds.width, sy = pixels.height / bounds.height
+        return ApprovalRules.picks(nodes, selection: selection).compactMap { pick in
+            let frame = nodes[pick.index].frame
+            guard bounds.contains(frame) else { return nil }
+            return ButtonHit(label: ButtonSelection.canonical(pick.label) ?? pick.label,
+                             rect: CGRect(x: (frame.minX - bounds.minX) * sx, y: (frame.minY - bounds.minY) * sy,
+                                          width: frame.width * sx, height: frame.height * sy), pressX: 0.38)
+        }
+    }
+
+    /// Some apps return an unlabeled layer for every coordinate hit test.
+    /// Find the permission button at this point by name instead.
+    private static func namedButton(_ app: AXUIElement, bounds: CGRect, point: CGPoint, label: String) -> AXUIElement? {
+        guard let root = matchingWindow(app, bounds: bounds) else { return nil }
+        let (nodes, elements) = AXTree.read(root)
+        return ApprovalRules.picks(nodes, selection: ButtonSelection())
+            .first { nodes[$0.index].frame.contains(point) && ButtonSelection.same($0.label, label) }
+            .map { elements[$0.index] }
     }
 
     /// A nil label is valid only for inspecting a named control.
@@ -139,6 +153,15 @@ enum WindowPress {
             guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &result) == .success,
                   let hit = result, belongsTo(hit, pid) else { return nil }
             return hit
+        }
+        if case .auto = intent, let label,
+           let element = namedButton(app, bounds: bounds, point: point, label: label) {
+            guard stillVisible(), AXIsProcessTrusted() else { return .blocked("Keep the selected button visible") }
+            switch AXUIElementPerformAction(element, kAXPressAction as CFString) {
+            case .success: return .pressed(element)
+            case .actionUnsupported, .invalidUIElement: return .blocked("App declined the press")
+            default: return .uncertain(element)
+            }
         }
         guard let hit = hitTest() else { return .blocked("Unable to verify the control") }
         func inputIsClear() -> Bool {
@@ -247,43 +270,6 @@ enum WindowPress {
             if delta <= 8, best == nil || delta < best!.1 { best = (window, delta) }
         }
         return best?.0
-    }
-
-    private static func walk(_ element: AXUIElement, depth: Int, visited: inout Int, bounds: CGRect,
-                             pixels: CGSize, selection: ButtonSelection, hits: inout [ButtonHit]) {
-        guard depth < 28, visited < 500, hits.count < 24 else { return }
-        visited += 1
-        AXUIElementSetMessagingTimeout(element, 0.08)
-        let role = attribute(element, kAXRoleAttribute) as? String
-        if role == kAXButtonRole || role == "AXMenuButton" || role == "AXPopUpButton" {
-            if attribute(element, kAXEnabledAttribute) as? Bool != false,
-               let name = controlName(element), selection.includes(name),
-               let frame = frame(of: element), bounds.intersects(frame),
-               frame.width >= 16, frame.height >= 12, frame.width <= bounds.width, frame.height <= 80 {
-                let rect = CGRect(x: (frame.minX - bounds.minX) * pixels.width / bounds.width,
-                                  y: (frame.minY - bounds.minY) * pixels.height / bounds.height,
-                                  width: frame.width * pixels.width / bounds.width,
-                                  height: frame.height * pixels.height / bounds.height)
-                if CGRect(origin: .zero, size: pixels).insetBy(dx: -2, dy: -2).contains(rect) {
-                    let label = ButtonSelection.canonical(name) ?? ButtonSelection.cleaned(name)
-                    if !hits.contains(where: { $0.label == label && $0.matches(ButtonHit(label: label, rect: rect)) }) {
-                        hits.append(ButtonHit(label: label, rect: rect, pressX: 0.38))
-                    }
-                }
-            }
-        }
-        guard let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] else { return }
-        for child in children {
-            walk(child, depth: depth + 1, visited: &visited, bounds: bounds, pixels: pixels,
-                 selection: selection, hits: &hits)
-        }
-    }
-
-    private static func controlName(_ element: AXUIElement) -> String? {
-        if let text = firstText(element, [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute]) {
-            return text
-        }
-        return descendantText(of: element)
     }
 
     private static func frame(of element: AXUIElement) -> CGRect? {

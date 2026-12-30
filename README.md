@@ -1,11 +1,23 @@
-# BlueTap 1.5
+# BlueTap 1.6
 
-BlueTap automatically finds and presses matching action buttons in a chosen macOS window using Accessibility, without moving your cursor or stealing focus. It runs on Apple silicon with macOS 15.2 or later.
+BlueTap answers permission requests in Muse and Grok Bot for you, using Accessibility. It does not move your cursor or steal focus, and the apps can sit behind other windows. It runs on Apple silicon with macOS 15.2 or later.
 
-## Start auto-clicking
+## Approve everything in Muse and Grok Bot
+
+1. Open BlueTap and enable the running copy under Privacy & Security → Accessibility.
+2. Leave **Muse** and **Grok Bot** on, then select **Start auto-approving**. There is no window to pick, and both apps are watched together.
+3. Stop with **Stop**, the menu bar icon, or `⌃⌥⌘S`.
+
+BlueTap presses **Allow**, **Allow once**, **Always allow**, **Approve**, **Accept request**, **Accept**, **Yes** and **Send**. Labels that also appear elsewhere (**Send**, **Yes**, **Accept**, **Always allow**) count only beside a refusal such as **Deny** or **Don’t send**, so the Send button of a chat box is left alone. Nothing else is pressed. A button that ignores three presses is reported, then retried every 30 seconds.
+
+**Every request is approved without review**, including outgoing email, direct messages and purchases. Turn off a label or an app to keep deciding those yourself.
+
+The app must have a window open on the current Space, and the request must be in the chat or panel that is showing. Approving pauses while the Mac is locked.
+
+## Watch one other window
 
 1. Open BlueTap. If it shows **Accessibility required**, select **Open Settings** and enable the running copy under Privacy & Security → Accessibility. The status refreshes automatically while BlueTap is open.
-2. Select **Choose window** and pick one window (e.g. Grok Bot, Muse, Chrome, Safari, or any native/Electron app). Enable any of **Accept request**, **Allow**, **Yes**, **Approve**, **Send**, and **Other** (all enabled by default; negative buttons like Cancel / Deny / Don’t accept are excluded). **Allow** also covers **Allow once** and **Always allow**.
+2. Select **Choose another window** and pick one window (e.g. Grok Bot, Muse, Chrome, Safari, or any native/Electron app). Enable any of **Accept request**, **Allow**, **Yes**, **Approve**, **Send**, and **Other** (all enabled by default; negative buttons like Cancel / Deny / Don’t accept are excluded). **Allow** also covers **Allow once** and **Always allow**.
 3. Leave **Auto-press matching buttons automatically** enabled and select **Start auto-clicking**. BlueTap immediately presses matching buttons as they appear without moving your cursor—even while you type or work in another window. Buttons do not have to be blue: white **Allow once** pills and other named action buttons are included. Uncheck **Auto-press** if you prefer manual per-button confirmation (`⌃⌥⌘Return`).
 4. Use **Stop**, the menu bar icon, or `⌃⌥⌘S` at any time to stop. The watcher also stops if you revoke Accessibility, lock the Mac, or resize/close the window.
 
@@ -13,7 +25,7 @@ This uses the same macOS window picker for native apps, Electron apps, and brows
 
 ## Try the five-step local test
 
-Select **Open practice window**, then **Choose window** and pick **BlueTap Practice** from this build. Leave all five labels enabled and select **Start practice**. The helper shows **Send**, waits 1.5 seconds, shows two copies of **Accept request**, then shows **Allow**, **Yes** and **Approve** in sequence. Expect **Practice complete** and exactly five presses.
+Select **Open practice window**, then **Choose another window** and pick **BlueTap Practice** from this build. Leave all five labels enabled and select **Start practice**. The helper shows **Send**, waits 1.5 seconds, shows two copies of **Accept request**, then shows **Allow**, **Yes** and **Approve** in sequence. Expect **Practice complete** and exactly five presses.
 
 ## Detection, multiple buttons, and queues
 

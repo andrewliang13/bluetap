@@ -15,6 +15,19 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
     @Published private(set) var last = ""
     @Published private(set) var ready = false
     @Published var buttons = ButtonSelection()
+    @Published var museEnabled = true
+    @Published var grokEnabled = true
+    let approver = AutoApprover()
+    var approvalApps: [ApprovalApp] {
+        (museEnabled ? [.muse] : []) + (grokEnabled ? [.grok] : [])
+    }
+    var canApprove: Bool {
+        permission && target == nil && !picking && !approvalApps.isEmpty && buttons.hasAny
+    }
+    func startApproving() {
+        guard access.refresh(), canApprove else { return }
+        approver.start(apps: approvalApps, selection: buttons)
+    }
     @Published var shortcut = false
     @Published var confirmShortcut = false
     struct Review {
@@ -58,6 +71,7 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
             guard let self else { return }
             self.permission = granted
             self.showAccessHelp = false
+            if !granted { self.approver.stop() }
             if !granted && self.active {
                 self.stop("Stopped because Accessibility was turned off.")
             } else if granted && self.target == nil && !self.picking {
@@ -98,6 +112,7 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
     }
     func shutDown() {
         stop()
+        approver.stop()
         ticker?.invalidate()
         access.stop()
         picker.remove(self)
@@ -106,13 +121,13 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
         DistributedNotificationCenter.default().removeObserver(self)
     }
     func choose() {
-        guard !active, !picking else { return }
+        guard !active, !picking, !approver.active else { return }
         stop("Pick one window in the macOS window picker.")
         picking = true
         picker.present(using: .window)
     }
     func practice() {
-        guard !active, !picking, target == nil else { return }
+        guard !active, !picking, target == nil, !approver.active else { return }
         let url = WindowPress.practiceURL
         NSWorkspace.shared.openApplication(at: url, configuration: .init()) { [weak self] app, _ in
             DispatchQueue.main.async { [weak self] in
@@ -155,6 +170,10 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
         setTimer()
         note = automatic ? "Auto-clicking matching buttons…" : "Watching for a matching button."
         changed?()
+    }
+    /// The shortcut and menu command stop whichever mode is running.
+    func stopAll() {
+        if approver.active { approver.stop() } else { stop() }
     }
     func stop(_ message: String = "Stopped. Choose a window to start again.") {
         active = false
@@ -314,11 +333,11 @@ final class Watcher: NSObject, ObservableObject, SCContentSharingPickerObserver 
             }
         }
         if time >= axScanAt {
-            axScanAt = time + 0.18
+            axScanAt = time + 0.4
             axHits = WindowPress.visibleButtons(windowID: target.id, pid: target.pid, bounds: bounds,
                                                 pixels: scan.size, selection: buttons)
         }
-        for hit in axHits where buttons.includes(hit.label) {
+        for hit in axHits {
             if !hits.contains(where: { $0.label == hit.label && ($0.matches(hit) || $0.rect.intersects(hit.rect)) }) {
                 hits.append(hit)
             }

@@ -2,12 +2,19 @@ import SwiftUI
 
 struct ControlView: View {
     @ObservedObject var watcher: Watcher
+    @ObservedObject var approver: AutoApprover
+    init(watcher: Watcher) {
+        self.watcher = watcher
+        approver = watcher.approver
+    }
+    private var running: Bool { watcher.active || approver.active }
     @Environment(\.colorScheme) private var scheme
     private var dark: Bool { scheme == .dark }
     private var accent: Color { dark ? Color(red: 0.26, green: 0.65, blue: 1) : Color(red: 0.02, green: 0.34, blue: 0.83) }
     private var green: Color { dark ? .mint : Color(red: 0, green: 0.46, blue: 0.31) }
     private var panel: Color { dark ? .white.opacity(0.055) : .white }
     private var state: String {
+        if approver.active { return "Auto-approving" }
         if watcher.active {
             if watcher.practiceSelected { return watcher.automatic ? "Practicing" : "Watching" }
             return watcher.automatic ? "Auto-clicking" : "Watching"
@@ -15,7 +22,7 @@ struct ControlView: View {
         if watcher.target != nil { return "Preview" }
         return watcher.picking ? "Selecting" : "Idle"
     }
-    private var marker: Color { watcher.active ? green : watcher.target == nil ? .secondary : accent }
+    private var marker: Color { running ? green : watcher.target == nil ? .secondary : accent }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -36,9 +43,22 @@ struct ControlView: View {
             }
             .padding(.leading, -4)
 
-            VStack(alignment: .leading, spacing: 7) {
+            if watcher.target == nil {
+                VStack(alignment: .leading, spacing: 7) {
+                    section("Apps to approve automatically")
+                    VStack(spacing: 0) {
+                        appRow(.muse, enabled: $watcher.museEnabled)
+                        Divider().padding(.horizontal, 12)
+                        appRow(.grok, enabled: $watcher.grokEnabled)
+                    }
+                    .background(panel, in: RoundedRectangle(cornerRadius: 13))
+                    .overlay(RoundedRectangle(cornerRadius: 13).stroke(Color.primary.opacity(0.07)))
+                }
+            }
+
+            if !approver.active { VStack(alignment: .leading, spacing: 7) {
                 HStack {
-                    section("Window")
+                    section(watcher.target == nil ? "Or watch one other window" : "Window")
                     Spacer()
                     if watcher.target == nil {
                         Button("Open practice window", action: watcher.practice)
@@ -56,7 +76,7 @@ struct ControlView: View {
                                 .frame(width: 33, height: 33)
                         }
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(watcher.target?.appName ?? "Choose window…")
+                            Text(watcher.target?.appName ?? "Choose another window…")
                                 .font(.system(size: 14, weight: .semibold))
                             Text(windowDescription).font(.system(size: 12)).foregroundStyle(.secondary)
                                 .lineLimit(1).truncationMode(.middle)
@@ -75,7 +95,7 @@ struct ControlView: View {
                 }
                 .buttonStyle(.plain).disabled(watcher.active || watcher.picking)
                 .help(watcher.active ? "Stop before choosing another window" : "Use the macOS window picker")
-            }
+            } }
 
             VStack(alignment: .leading, spacing: 7) {
                 HStack {
@@ -98,16 +118,16 @@ struct ControlView: View {
                     HStack(spacing: 0) {
                         choice("Send", enabled: $watcher.buttons.send)
                         choice("Other", enabled: $watcher.buttons.other)
-                            .help("Automatically include other positive named buttons that pop up, including Allow once.")
+                            .help("Single-window mode only: also press other blue or white buttons.")
                             .disabled(watcher.practiceSelected)
                     }
                 }
                 .background(panel, in: RoundedRectangle(cornerRadius: 13))
                 .overlay(RoundedRectangle(cornerRadius: 13).stroke(Color.primary.opacity(0.07)))
-                .disabled(watcher.active)
+                .disabled(running)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
+            if watcher.target != nil { VStack(alignment: .leading, spacing: 6) {
                 Toggle("Auto-press matching buttons automatically", isOn: $watcher.autoClick)
                     .toggleStyle(.checkbox).font(.system(size: 12, weight: .medium))
                     .disabled(watcher.active)
@@ -118,18 +138,26 @@ struct ControlView: View {
                         .disabled(watcher.active)
                         .help("Re-presses when an app swaps queued requests into the same button slot.")
                 }
-            }
+            } }
             accessPanel
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: watcher.active ? "waveform.path.ecg" : "viewfinder")
-                        .foregroundStyle(watcher.active ? green : accent)
-                    Text(watcher.note).font(.system(size: 12, weight: .medium))
+                    Image(systemName: running ? "waveform.path.ecg" : "viewfinder")
+                        .foregroundStyle(running ? green : accent)
+                    Text(note).font(.system(size: 12, weight: .medium))
                         .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                 }.frame(minHeight: 20, alignment: .leading)
-                if watcher.active || watcher.count > 0 {
+                if approver.active || approver.count > 0, watcher.target == nil {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(approver.count == 1 ? "1 press" : "\(approver.count) presses").monospacedDigit()
+                        if let last = approver.last {
+                            Text("\(last.app) · \(last.label) · \(last.date.formatted(date: .omitted, time: .standard))")
+                                .lineLimit(1)
+                        }
+                    }.font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                } else if watcher.active || watcher.count > 0 {
                     HStack {
                         Text(watcher.count == 1 ? "1 press" : "\(watcher.count) presses")
                             .monospacedDigit()
@@ -158,14 +186,14 @@ struct ControlView: View {
                     }
                     Button(action: primaryAction) {
                         HStack(spacing: 8) {
-                            Image(systemName: watcher.active ? "stop.fill" : watcher.target == nil ? "macwindow" : "cursorarrow.click")
+                            Image(systemName: running ? "stop.fill" : "cursorarrow.click")
                             Text(primaryTitle)
                         }.font(.system(size: 14, weight: .semibold))
                             .frame(maxWidth: .infinity, minHeight: 42)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(ActionStyle(stop: watcher.active))
-                    .disabled(watcher.picking || (watcher.target != nil && !watcher.active && !watcher.canStart))
+                    .buttonStyle(ActionStyle(stop: running))
+                    .disabled(!running && (watcher.target == nil ? !watcher.canApprove : !watcher.canStart))
                 }
                 Text(footer)
                     .font(.system(size: 11.5))
@@ -230,18 +258,49 @@ struct ControlView: View {
         return target.title.isEmpty ? "Window \(target.id)" : target.title
     }
     private var primaryTitle: String {
-        if watcher.active { return "Stop" }
-        if watcher.target == nil { return watcher.picking ? "Choosing…" : "Choose window" }
+        if running { return "Stop" }
+        if watcher.picking { return "Choosing…" }
         if !watcher.buttons.hasAny { return "Enable a button above" }
+        if watcher.target == nil { return watcher.approvalApps.isEmpty ? "Turn on an app above" : "Start auto-approving" }
         if watcher.practiceSelected { return watcher.automatic ? "Start practice" : "Start watching" }
         return watcher.automatic ? "Start auto-clicking" : "Start watching"
     }
     private func primaryAction() {
-        if watcher.active { watcher.stop() }
-        else if watcher.target == nil { watcher.choose() }
+        if running { watcher.stopAll() }
+        else if watcher.target == nil { watcher.startApproving() }
         else { watcher.start() }
     }
+    private var note: String {
+        if approver.active { return "Watching for approval requests…" }
+        if !watcher.permission { return "Turn on Accessibility for this copy of BlueTap." }
+        if watcher.target == nil && !watcher.picking && !watcher.approvalApps.isEmpty {
+            return watcher.note.hasPrefix("Choose") ? "Ready." : watcher.note
+        }
+        return watcher.note
+    }
+    private func appRow(_ app: ApprovalApp, enabled: Binding<Bool>) -> some View {
+        HStack(spacing: 9) {
+            Text(app.name).font(.system(size: 13, weight: .medium))
+            Spacer()
+            if approver.active, enabled.wrappedValue { Text(status(app)).font(.system(size: 12)).foregroundStyle(.secondary) }
+            Toggle(app.name, isOn: enabled).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                .disabled(running)
+        }.padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 40)
+    }
+    private func status(_ app: ApprovalApp) -> String {
+        switch approver.states[app.bundleID] {
+        case .watching: return "Watching"
+        case .notRunning: return "Not open"
+        case .noWindow: return "No window on this Space"
+        case .stuck(let label): return "“\(label)” is not responding"
+        case nil: return "Starting…"
+        }
+    }
     private var footer: String {
+        if approver.active || watcher.target == nil {
+            let stop = watcher.shortcut ? " ⌃⌥⌘S to stop." : ""
+            return "Approves every request in these apps, including sends, without asking you." + stop
+        }
         if watcher.active {
             let stop = watcher.shortcut ? "⌃⌥⌘S to stop." : "Stop from the menu bar."
             return watcher.confirmShortcut ? "⌃⌥⌘Return to press the reviewed button. " + stop : stop
